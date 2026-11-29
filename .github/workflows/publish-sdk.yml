@@ -1,0 +1,75 @@
+name: Publish plugin-sdk
+
+# 发布 @weiqun789/plugin-sdk 到 npm，走 OIDC Trusted Publishing：
+# 不配任何 NODE_AUTH_TOKEN，npm CLI 用 GitHub 签发的短期 OIDC token 向 npm
+# 证明身份（npm 侧在包设置里配置了 Trusted Publisher：本仓库 + 本文件名）。
+# 因此没有 90 天过期 token 的问题 —— 只要仓库和 workflow 文件名不变就永远有效。
+#
+# 触发方式二选一：
+#   1. 打 tag：sdk-v0.1.1（必须与 packages/plugin-sdk/package.json 的 version 一致）
+#   2. 手动 workflow_dispatch
+
+on:
+  push:
+    tags:
+      - 'sdk-v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-sdk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish to npm (OIDC)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # OIDC Trusted Publishing 的关键：允许本 job 读取 GitHub 的 OIDC token。
+      # 除此之外不需要任何 secrets。
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      # Trusted Publishing 需要 npm >= 11.5.1，这里显式升级到最新版，不赌
+      # setup-node 自带的版本。
+      - name: Upgrade npm CLI
+        run: npm install -g npm@latest
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check tag matches packages/plugin-sdk/package.json
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          tag="${GITHUB_REF_NAME#sdk-v}"
+          version="$(node -p "require('./packages/plugin-sdk/package.json').version")"
+          echo "tag:     sdk-v${tag}"
+          echo "version: ${version}"
+          if [ "${tag}" != "${version}" ]; then
+            echo "::error::tag sdk-v${tag} 与 packages/plugin-sdk/package.json 的 version ${version} 不一致：改版本号后重新打 tag。"
+            exit 1
+          fi
+
+      - name: Build
+        run: pnpm --filter @weiqun789/plugin-sdk build
+
+      - name: Test
+        run: pnpm --filter @weiqun789/plugin-sdk test
+
+      # 没有 NODE_AUTH_TOKEN 时，npm CLI 自动走 OIDC 换取短期发布凭证；
+      # --provenance 会在包上附带可验证的构建来源签名。
+      - name: Publish
+        working-directory: packages/plugin-sdk
+        run: npm publish --provenance --access public
