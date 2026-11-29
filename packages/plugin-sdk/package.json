@@ -3,7 +3,7 @@
   "version": "0.1.1",
   "type": "module",
   "description": "Backend runtime for pi plugins — handshake, capability calls, panel routing, error surfacing",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/PiWorkAgent/PiWork.git",
