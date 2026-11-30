@@ -1626,18 +1626,25 @@ export function Composer() {
 
       {/* Bottom tools row. Left zone: input action · model/effort ·
           permission mode. Right zone: voice input and the primary action,
-          separated by a wider gap so the mic does not crowd Send. Every
-          control is 28px tall; the model name is the only thing that shrinks.
+          separated by a wider gap so the mic does not crowd Send. The
+          controls are 28px tall (the streaming Steer/Stop pair is 32); the
+          model name is the only thing that shrinks.
 
           The composer card is the size container. A wide preview panel
           squeezes the centre column by hundreds of pixels while the WINDOW
           keeps its width, so viewport breakpoints claim room this composer
           does not have: the row used to spill past the card and shove the mic
           and Send out of the column. The controls below therefore adapt to
-          the CARD's width — labels and chevrons go first, icons and the
-          primary action stay. Below ~320px the row stops pretending it can
-          hold one line and wraps instead of overflowing. */}
-      <div className="flex min-w-0 items-center gap-1 px-2.5 py-2 @max-[320px]:flex-wrap">
+          the CARD's width: labels and chevrons go first, the model name
+          truncates (72px floor) as it takes only the room the row has left
+          over, and when a control still cannot fit, it wraps onto a second
+          line instead of being clipped. Nothing is gated on a hand-picked
+          width that only fits today's set: while a reply streams the row
+          carries two extra controls (Steer and Stop) and at any moment
+          another may join, so the row gives way on its own. The action
+          cluster is `shrink-0`, so it is never squeezed — it wraps to the
+          second line, right-aligned. */}
+      <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1.5 px-2.5 py-2">
         <FileUploadButton
           disabled={isStreaming}
           onFilesSelected={handleFilesSelected}
@@ -1672,10 +1679,13 @@ export function Composer() {
               aria-label={t('引导（{shortcut}）', { shortcut: STEER_SHORTCUT })}
             >
               <CornerDownRight className="h-3.5 w-3.5" />
-              {/* Label and shortcut are the first things to go when the row
-                  is squeezed; the aria-label above stays either way. */}
-              <span className="@max-[440px]:hidden">{t('引导')}</span>
-              <kbd className="ml-0.5 hidden text-[0.625rem] opacity-60 @[440px]:inline">{STEER_GLYPH}</kbd>
+              {/* The label and shortcut give way first: this button only
+                  exists while a reply streams, when the row is at its widest
+                  (Steer + Stop alongside the mic), and the icon still carries
+                  it — the aria-label above stays either way. If even the icon
+                  does not fit, the row wraps. */}
+              <span className="@max-[520px]:hidden">{t('引导')}</span>
+              <kbd className="ml-0.5 hidden text-[0.625rem] opacity-60 @[520px]:inline">{STEER_GLYPH}</kbd>
             </Button>
             <Button
               size="icon"

@@ -96,7 +96,9 @@ export function ModelSelector({ value, onChange }: ModelSelectorProps) {
   if (isLoading) return <Skeleton className="h-7 w-[7.5rem] shrink-0" />;
 
   // A squeezed composer truncates the name to a stub; the title keeps the
-  // full one a hover away.
+  // full one a hover away. The button takes only the room the row has left
+  // over (flex-basis 0, so line-breaking sees its 4.5rem floor, not the full
+  // name): the row shrinks the name before it wraps a control off the line.
   const currentName = selected?.name ?? value ?? '';
 
   let index = -1;
@@ -111,12 +113,12 @@ export function ModelSelector({ value, onChange }: ModelSelectorProps) {
       <PopoverTrigger asChild>
         <button
           type="button"
-          className="flex h-7 w-auto min-w-[4.5rem] max-w-[9.375rem] shrink items-center gap-1 rounded-md border-0 bg-transparent px-2 text-xs hover:bg-accent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring @[560px]:max-w-[13.75rem]"
+          className="flex h-7 w-auto min-w-[4.5rem] max-w-[9.375rem] flex-1 basis-0 items-center gap-1 rounded-md border-0 bg-transparent px-2 text-xs hover:bg-accent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring @[560px]:max-w-[13.75rem]"
           aria-label={t('选择模型')}
           title={currentName || undefined}
         >
           <Cpu className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 truncate">{currentName || t('选择模型')}</span>
+          <span className="min-w-0 flex-1 truncate text-left">{currentName || t('选择模型')}</span>
           <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
         </button>
       </PopoverTrigger>
