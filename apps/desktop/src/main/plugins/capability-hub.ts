@@ -931,6 +931,19 @@ export class CapabilityHub {
         return result;
       },
     });
+    // Panel address-bar navigation: load for display only — no CDP attach, no
+    // helper injection (see BrowserManager.openUrl). The AI's browser.navigate
+    // above keeps the full CDP analysis path. Two callers, two capabilities:
+    // the panel and the agent both end up here as one plugin id, so the split
+    // has to be at the capability the plugin calls.
+    this.capabilities.set('browser.openUrl', {
+      permission: 'browser',
+      handler: async ({ params }) => {
+        const url = String(params.url ?? '');
+        if (!url) throw new Error('missing url');
+        return targetOf(params).manager.openUrl(url, tabIdOf(params));
+      },
+    });
     this.capabilities.set('browser.back', {
       permission: 'browser',
       handler: async ({ params }) => { (await bm(params)).navigateBack(tabIdOf(params)); return { ok: true }; },
@@ -945,7 +958,9 @@ export class CapabilityHub {
     });
     this.capabilities.set('browser.getUrl', {
       permission: 'browser',
-      handler: async ({ params }) => (await bm(params)).getUrl(tabIdOf(params)),
+      // Native read — deliberately NOT via bm(), which would attach CDP just to
+      // report the panel's current location.
+      handler: async ({ params }) => targetOf(params).manager.getUrl(tabIdOf(params)),
     });
     this.capabilities.set('browser.getState', {
       permission: 'browser',

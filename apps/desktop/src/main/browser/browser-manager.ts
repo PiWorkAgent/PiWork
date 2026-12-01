@@ -1,6 +1,8 @@
 import { WebContentsView, BrowserWindow, app, session, nativeImage } from 'electron';
 import { readFile } from 'node:fs/promises';
 import { BROWSER_HELPERS_JS } from './browser-helpers';
+import { ESCAPE_GUARD_JS } from './escape-guard';
+import { computeFitZoom } from './browser-fit';
 import {
   ENGINE_UA,
   PLATFORM_TOKEN,
@@ -133,6 +135,16 @@ class BrowserTab {
   readonly wc: Electron.WebContents;
   /** CDP debugger attached — lazily, on first automation command. */
   debuggerAttached = false;
+  /**
+   * An automation command has attached CDP at least once. Only then are the
+   * page helpers / window overrides injected — a tab a human is merely viewing
+   * must look like a plain Electron tab (see the injectHelpers call sites).
+   */
+  automationActive = false;
+  /** The CDP 'message' handler connect() registered; removed on disconnect. */
+  debuggerMessageHandler:
+    | ((event: Electron.Event, method: string, params: Record<string, unknown>) => void)
+    | null = null;
   /** Live zoom factor of this tab's page. */
   currentZoom = 1;
   /** A navigate() is in flight — load handlers skip their work. */
@@ -805,7 +817,21 @@ export class BrowserManager {
     });
     wc.on('did-finish-load', () => {
       if (!t.isNavigating) {
-        this.injectHelpers(t);
+        if (t.automationActive) {
+          // Automation: the full helper/override set (selector resolver,
+          // snapshot, window.open/close, escape guard).
+          this.injectHelpers(t);
+        } else {
+          // Display: keep the page looking like a plain Electron tab. Touch
+          // nothing but window.close — a tab may not close itself (Chrome
+          // ignores it; Electron would destroy the webContents), and sites like
+          // zhipin.com call close() on a timer during their anti-bot dance. No
+          // helpers, no window.open, no history overrides: those are the
+          // main-world tells that make anti-bot checks loop the page.
+          wc.executeJavaScript('try { window.close = function () {}; } catch (e) {}; 0').catch(
+            () => {},
+          );
+        }
         this.scheduleAutoZoom(t);
       }
       // Session cookies set by the login flow are memory-only until this
@@ -962,6 +988,13 @@ export class BrowserManager {
     // dangling sessions left after CDP errors like "target navigated").
     try { wc.debugger.detach(); } catch {}
     t.debuggerAttached = false;
+    // detach() does not remove listeners, so drop the 'message' handler a
+    // previous connect() registered — otherwise every re-connect stacks
+    // another frames handler that re-injects helpers and re-zooms.
+    if (t.debuggerMessageHandler) {
+      try { wc.debugger.removeListener('message', t.debuggerMessageHandler); } catch { /* gone */ }
+      t.debuggerMessageHandler = null;
+    }
 
     // Attach the debugger
     try {
@@ -974,9 +1007,16 @@ export class BrowserManager {
         throw err;
       }
     }
+    // From here on the tab carries automation artifacts (helpers, overrides,
+    // enabled domains) — so its load handlers may inject them again.
+    t.automationActive = true;
 
     // Listen for CDP events
-    wc.debugger.on('message', (_event, method: string, params: Record<string, unknown>) => {
+    const onDebuggerMessage = (
+      _event: Electron.Event,
+      method: string,
+      params: Record<string, unknown>,
+    ): void => {
       if (method === 'Page.frameNavigated' && params?.frame) {
         const frame = params.frame as { id?: string; url?: string; parentId?: string };
         // A new top document invalidates every frame world and ref mapping.
@@ -1029,7 +1069,9 @@ export class BrowserManager {
         // zhipin.com that trigger multiple sub-frame loads).
         this.refreshCompositor(t);
       }
-    });
+    };
+    t.debuggerMessageHandler = onDebuggerMessage;
+    wc.debugger.on('message', onDebuggerMessage);
 
     // Enable necessary CDP domains
     await this.sendCommand(t, 'Page.enable');
@@ -1040,11 +1082,12 @@ export class BrowserManager {
     this.injectHelpers(t);
 
     // Same guard, but BEFORE any page script runs: an anti-bot script that
-    // calls window.close() during load would otherwise beat the injection
-    // that happens at did-finish-load (zhipin.com does exactly that).
+    // calls window.close() then history.back() during load would otherwise beat
+    // the injection that happens at did-finish-load (zhipin.com does exactly
+    // that, on a timer). Injected for every new document of the tab.
     try {
       await this.sendCommand(t, 'Page.addScriptToEvaluateOnNewDocument', {
-        source: 'try { window.close = function () {}; } catch (e) {}',
+        source: ESCAPE_GUARD_JS,
       });
     } catch {
       /* older engines: the did-finish-load copy still covers most pages */
@@ -1088,6 +1131,49 @@ export class BrowserManager {
     this.tab(tabId)?.wc.loadURL(url).catch(() => {});
   }
 
+  /**
+   * Load `url` for plain display and wait for the document to finish — using
+   * webContents events only: no CDP, no helper injection, no debugger. This is
+   * the path a human's address-bar navigation takes, so the tab must keep
+   * looking like a plain Electron tab: anti-bot checks (zhipin.com's security
+   * page) treat an automation-touched tab differently, and a page that thinks
+   * it is being automated never settles.
+   */
+  async openUrl(url: string, tabId?: string): Promise<{ url: string; title: string }> {
+    const t = this.requireTab(tabId);
+    if (!t.alive()) throw new Error('Browser tab not available');
+    await new Promise<void>((resolve, reject) => {
+      const wc = t.wc;
+      let settled = false;
+      const done = (err?: Error): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        wc.removeListener('did-finish-load', onFinish);
+        wc.removeListener('did-fail-load', onFail);
+        if (err) reject(err);
+        else resolve();
+      };
+      const onFinish = (): void => done();
+      const onFail = (
+        _event: Electron.Event,
+        code: number,
+        desc: string,
+        _url: string,
+        isMainFrame: boolean,
+      ): void => {
+        // -3 (ERR_ABORTED) is a redirect starting; let the real load report.
+        if (!isMainFrame || code === -3) return;
+        done(new Error(desc || `load failed (${code})`));
+      };
+      const timer = setTimeout(() => done(), 30000);
+      wc.once('did-finish-load', onFinish);
+      wc.on('did-fail-load', onFail);
+      wc.loadURL(url).catch((e: unknown) => done(e instanceof Error ? e : new Error(String(e))));
+    });
+    return this.getUrl(t.id);
+  }
+
   /** Inject JS helpers (selector resolver, snapshot, window.open override) into a tab. */
   private injectHelpers(t: BrowserTab): void {
     const wc = t.wc;
@@ -1114,12 +1200,11 @@ export class BrowserManager {
         document.querySelectorAll('a[target="_blank"]').forEach(function(a) {
           a.target = '_self';
         });
-        // A page may not close a tab it did not open — Chrome ignores
-        // window.close() there, Electron instead DESTROYS the tab's
-        // webContents. zhipin.com calls close() on load, which left a blank
-        // tab that no longer answered anything. Keep the tab, like Chrome.
-        try { window.close = function () {}; } catch (e) {}
       `).catch(() => {});
+      // A page may not close a tab it did not open — Chrome ignores
+      // window.close() there, and zhipin.com pairs close() with a
+      // history.back() that would blank the tab. Guard both (ESCAPE_GUARD_JS).
+      wc.executeJavaScript(ESCAPE_GUARD_JS).catch(() => {});
     } catch {
       // Silently ignore — helpers are best-effort
     }
@@ -1203,39 +1288,30 @@ export class BrowserManager {
         }
         return;
       }
-      // Measure at the CURRENT zoom — no reset-to-1, no relayout wait. The
-      // old reset→wait→measure loop was visible as a flash on every resize
-      // step, and its re-entrancy guard silently dropped overlapping fits,
-      // leaving the page at a stale zoom.
-      const result = await this.sendCommand(t, 'Runtime.evaluate', {
-        expression: `JSON.stringify({s: Math.max(
-          document.documentElement ? document.documentElement.scrollWidth : 0,
-          document.body ? document.body.scrollWidth : 0
-        ), c: document.documentElement ? document.documentElement.clientWidth : 0})`,
-        returnByValue: true,
-      });
-      const dims = JSON.parse(
-        (result?.result as { value?: string })?.value ?? '{"s":0,"c":0}',
-      ) as { s: number; c: number };
-      if (!dims.s || !dims.c) return;
+      // Measure at the CURRENT zoom with a read-only eval in the page — no CDP,
+      // so fitting never attaches the debugger (display must stay clean). It
+      // defines no globals and touches no native function; it is a plain read.
+      //
       // `overflow-x: clip` pages report documentElement.scrollWidth ==
       // clientWidth no matter how wide their content is — comparing the html
       // element alone concludes "fits" while the right side is being clipped
       // (baidu's results page does exactly this). body.scrollWidth still sees
       // through the clip, hence the max. Both sides exclude the scrollbar, so
       // the comparison does not drift with scrollbar presence.
-      let target = t.currentZoom;
-      if (dims.s > dims.c + 2) {
-        // Content wider than the viewport → shrink so it just fits.
-        target = Math.max(BrowserManager.AUTO_FIT_MIN, panelW / dims.s);
-      } else if (dims.s < dims.c - 2) {
-        // Dead margin (fixed-width page seen through a zoom inherited from a
-        // wider one) → grow so the content fills the panel.
-        target = Math.max(BrowserManager.AUTO_FIT_MIN, panelW / dims.s);
-      }
-      // Exact fit and fluid pages (s == c at any zoom) are fixed points —
-      // left alone. The hysteresis keeps a scrollbar-noise step from
-      // re-applying a ~2% zoom forever.
+      const dims = (await t.wc.executeJavaScript(
+        `({ s: Math.max(
+            document.documentElement ? document.documentElement.scrollWidth : 0,
+            document.body ? document.body.scrollWidth : 0
+          ), c: document.documentElement ? document.documentElement.clientWidth : 0 })`,
+      )) as { s?: number; c?: number } | null;
+      const target = computeFitZoom({
+        panelW,
+        s: dims?.s ?? 0,
+        c: dims?.c ?? 0,
+        current: t.currentZoom,
+        minZoom: BrowserManager.AUTO_FIT_MIN,
+      });
+      // Hysteresis: a scrollbar-noise step must not re-apply a ~2% zoom forever.
       if (Math.abs(target - t.currentZoom) > 0.02) {
         t.currentZoom = target;
         await this.applyZoom(t);
@@ -1365,11 +1441,20 @@ export class BrowserManager {
     }
   }
 
-  /** Get the current URL. */
+  /**
+   * Current URL/title read natively from the webContents — no CDP. Used by the
+   * panel's state sync, which must not attach the debugger just to show where
+   * the tab is. (`getCurrentUrl`/`getTitle` remain the CDP reads `navigate()`
+   * uses for automation.)
+   */
   async getUrl(tabId?: string): Promise<{ url: string; title: string }> {
-    const t = this.requireTab(tabId);
-    const [url, title] = await Promise.all([this.getCurrentUrl(t), this.getTitle(t)]);
-    return { url, title };
+    const t = this.tab(tabId);
+    if (!t) return { url: 'about:blank', title: '' };
+    try {
+      return { url: t.wc.getURL(), title: t.wc.getTitle() };
+    } catch {
+      return { url: 'about:blank', title: '' };
+    }
   }
 
   /** Get the current page title via CDP. */
@@ -3548,6 +3633,14 @@ export class BrowserManager {
   /** Disconnect the debugger from every tab. */
   async disconnect(): Promise<void> {
     for (const t of this.tabs.values()) {
+      if (t.debuggerMessageHandler) {
+        try {
+          t.wc.debugger.removeListener('message', t.debuggerMessageHandler);
+        } catch {
+          // Ignore listener removal errors
+        }
+        t.debuggerMessageHandler = null;
+      }
       if (t.debuggerAttached) {
         try {
           t.wc.debugger.detach();

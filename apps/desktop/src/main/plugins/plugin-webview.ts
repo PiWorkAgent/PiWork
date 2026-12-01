@@ -434,7 +434,10 @@ export class PluginWebViews {
     let hideSeq = 0;
     return {
       attach: () => {
-        if (!bm.isConnected()) bm.connect().catch(() => {});
+        // Display only — no CDP. The debugger attaches lazily when an
+        // automation command (browser.*) runs, so a human-browsed tab stays
+        // fingerprint-free (see BrowserManager.openUrl / the injectHelpers
+        // gating on automationActive).
       },
       show: (bounds, tag) => {
         hideSeq++;
