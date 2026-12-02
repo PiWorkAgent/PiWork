@@ -278,6 +278,18 @@ export type CapabilityMethod =
   | 'messages.update'
   | 'messages.remove'
   | 'browser.navigate'
+  /**
+   * Load a URL for plain display: address bar, new tab, restored tab. The host
+   * uses webContents alone (no CDP, no helper injection) so the page sees a
+   * plain browser — anti-bot pages treat automation-touched tabs differently.
+   */
+  | 'browser.openUrl'
+  /**
+   * Hand a URL to the user's system browser (http/https only). The escape
+   * hatch for pages the embedded engine cannot get through, e.g. an
+   * interactive anti-bot check the user has to complete themselves.
+   */
+  | 'browser.openExternal'
   | 'browser.back'
   | 'browser.forward'
   | 'browser.reload'

@@ -40,6 +40,7 @@ export class BrowserWindow {
 }
 export const shell = {
   openPath: async () => '',
+  openExternal: async () => {},
   showItemInFolder() {},
 };
 export const dialog = {

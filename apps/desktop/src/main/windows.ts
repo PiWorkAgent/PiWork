@@ -594,6 +594,17 @@ export class WindowRegistry implements BrowserRouter {
         windowId: ctx.windowId,
       });
     });
+    // Anti-bot challenge on/off for a tab (Cloudflare "checking your browser"
+    // pages). The panel turns it into a strip that asks the user to finish the
+    // verification in the page — the host never drives the challenge itself.
+    ctx.browserManager.onChallengeChange((tabId, kind) => {
+      this.system?.pushHostEvent('browser.challenge', 'browser', {
+        tabId,
+        kind,
+        active: kind !== null,
+        windowId: ctx.windowId,
+      });
+    });
     // window.open / target=_blank lands as a NEW TAB in the opener's window,
     // in the same conversation's bucket.
     ctx.browserManager.onWindowOpen((url, _disposition, sourceTabId) => {

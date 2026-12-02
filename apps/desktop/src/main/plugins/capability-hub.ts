@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Notification, net } from 'electron';
+import { app, BrowserWindow, dialog, Notification, net, shell } from 'electron';
 import type { OpenDialogOptions, SaveDialogOptions } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
@@ -912,21 +912,27 @@ export class CapabilityHub {
       if (!target) throw new Error('browser capability unavailable (no window)');
       return target;
     };
-    const bm = async (params: Record<string, unknown> = {}) => {
+    // Automation capabilities go through bm(): it lazily attaches the CDP
+    // debugger. `reason` names the capability so BrowserManager can point at
+    // whoever pulled a display tab into automation (anti-bot pages notice).
+    const bm = async (params: Record<string, unknown> = {}, reason?: string) => {
       const { manager } = targetOf(params);
       // The legacy flow connected CDP from the preview panel mount; plugin
       // panels may not be open yet, so ensure the debugger is attached.
       if (!manager.isConnected()) {
-        await manager.connect().catch(() => {});
+        await manager.connect(undefined, reason).catch(() => {});
       }
       return manager;
     };
+    // Toolbar-only actions never read or execute page script, so they must not
+    // attach CDP. The manager method alone is the whole job.
+    const displayManagerOf = (params: Record<string, unknown>) => targetOf(params).manager;
     this.capabilities.set('browser.navigate', {
       permission: 'browser',
       handler: async ({ params }) => {
         const url = String(params.url ?? '');
         if (!url) throw new Error('missing url');
-        const manager = await bm(params);
+        const manager = await bm(params, 'browser.navigate');
         const result = await manager.navigate(url, undefined, tabIdOf(params));
         return result;
       },
@@ -944,17 +950,38 @@ export class CapabilityHub {
         return targetOf(params).manager.openUrl(url, tabIdOf(params));
       },
     });
+    // Escape hatch for pages the embedded engine cannot get through (an
+    // interactive anti-bot check, a login flow that refuses embedded clients):
+    // hand the link to the user's real browser. http(s) only — this must not
+    // become a way to launch arbitrary protocols from a web page.
+    this.capabilities.set('browser.openExternal', {
+      permission: 'browser',
+      handler: async ({ params }) => {
+        const url = String(params.url ?? '');
+        let parsed: URL;
+        try {
+          parsed = new URL(url);
+        } catch {
+          throw new Error('invalid url');
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          throw new Error('only http(s) links can open in the system browser');
+        }
+        await shell.openExternal(url);
+        return { ok: true };
+      },
+    });
     this.capabilities.set('browser.back', {
       permission: 'browser',
-      handler: async ({ params }) => { (await bm(params)).navigateBack(tabIdOf(params)); return { ok: true }; },
+      handler: async ({ params }) => { displayManagerOf(params).navigateBack(tabIdOf(params)); return { ok: true }; },
     });
     this.capabilities.set('browser.forward', {
       permission: 'browser',
-      handler: async ({ params }) => { (await bm(params)).navigateForward(tabIdOf(params)); return { ok: true }; },
+      handler: async ({ params }) => { displayManagerOf(params).navigateForward(tabIdOf(params)); return { ok: true }; },
     });
     this.capabilities.set('browser.reload', {
       permission: 'browser',
-      handler: async ({ params }) => { (await bm(params)).reload(tabIdOf(params)); return { ok: true }; },
+      handler: async ({ params }) => { displayManagerOf(params).reload(tabIdOf(params)); return { ok: true }; },
     });
     this.capabilities.set('browser.getUrl', {
       permission: 'browser',
@@ -965,7 +992,7 @@ export class CapabilityHub {
     this.capabilities.set('browser.getState', {
       permission: 'browser',
       handler: async ({ params }) => {
-        const manager = await bm(params);
+        const manager = await bm(params, 'browser.getState');
         const state = await manager.getUrl(tabIdOf(params));
         // The interactive-element snapshot is what makes the page actionable —
         // without it the agent has a URL but no idea what to click. Failure to
@@ -977,7 +1004,7 @@ export class CapabilityHub {
     this.capabilities.set('browser.screenshot', {
       permission: 'browser',
       handler: async ({ params }) =>
-        (await bm(params)).screenshot({ fullPage: params?.fullPage === true }, tabIdOf(params)),
+        (await bm(params, 'browser.screenshot')).screenshot({ fullPage: params?.fullPage === true }, tabIdOf(params)),
     });
     this.capabilities.set('browser.click', {
       permission: 'browser',
@@ -991,18 +1018,18 @@ export class CapabilityHub {
         // where the user says yes.
         const fallback =
           sessionId && this.getPermissionMode?.(sessionId) === 'full' ? 'accept' : 'dismiss';
-        return (await bm(params)).click(String(params.selector ?? ''), tabIdOf(params), explicit ?? fallback);
+        return (await bm(params, 'browser.click')).click(String(params.selector ?? ''), tabIdOf(params), explicit ?? fallback);
       },
     });
     this.capabilities.set('browser.describe', {
       permission: 'browser',
       handler: async ({ params }) =>
-        (await bm(params)).describe(String(params.selector ?? ''), tabIdOf(params)),
+        (await bm(params, 'browser.describe')).describe(String(params.selector ?? ''), tabIdOf(params)),
     });
     this.capabilities.set('browser.upload', {
       permission: 'browser',
       handler: async ({ params }) =>
-        (await bm(params)).upload(
+        (await bm(params, 'browser.upload')).upload(
           String(params.selector ?? ''),
           Array.isArray(params.files) ? (params.files as unknown[]).map(String) : [],
           tabIdOf(params),
@@ -1011,25 +1038,25 @@ export class CapabilityHub {
     this.capabilities.set('browser.getText', {
       permission: 'browser',
       handler: async ({ params }) =>
-        (await bm(params)).getText(params.selector ? String(params.selector) : undefined, tabIdOf(params)),
+        (await bm(params, 'browser.getText')).getText(params.selector ? String(params.selector) : undefined, tabIdOf(params)),
     });
     this.capabilities.set('browser.evaluate', {
       permission: 'browser',
-      handler: async ({ params }) => (await bm(params)).evaluate(String(params.expression ?? ''), tabIdOf(params)),
+      handler: async ({ params }) => (await bm(params, 'browser.evaluate')).evaluate(String(params.expression ?? ''), tabIdOf(params)),
     });
     this.capabilities.set('browser.fill', {
       permission: 'browser',
       handler: async ({ params }) =>
-        (await bm(params)).fill(String(params.selector ?? ''), String(params.value ?? ''), tabIdOf(params)),
+        (await bm(params, 'browser.fill')).fill(String(params.selector ?? ''), String(params.value ?? ''), tabIdOf(params)),
     });
     this.capabilities.set('browser.hover', {
       permission: 'browser',
-      handler: async ({ params }) => (await bm(params)).hover(String(params.selector ?? ''), tabIdOf(params)),
+      handler: async ({ params }) => (await bm(params, 'browser.hover')).hover(String(params.selector ?? ''), tabIdOf(params)),
     });
     this.capabilities.set('browser.select', {
       permission: 'browser',
       handler: async ({ params }) =>
-        (await bm(params)).selectOption(String(params.selector ?? ''), String(params.value ?? ''), tabIdOf(params)),
+        (await bm(params, 'browser.select')).selectOption(String(params.selector ?? ''), String(params.value ?? ''), tabIdOf(params)),
     });
     this.capabilities.set('browser.scroll', {
       permission: 'browser',
@@ -1037,13 +1064,13 @@ export class CapabilityHub {
         const direction = params.direction === 'up' ? 'up' : 'down';
         const amount = typeof params.amount === 'number' ? params.amount : undefined;
         return amount !== undefined
-          ? (await bm(params)).scroll(direction, amount, tabIdOf(params))
-          : (await bm(params)).scroll(direction, 500, tabIdOf(params));
+          ? (await bm(params, 'browser.scroll')).scroll(direction, amount, tabIdOf(params))
+          : (await bm(params, 'browser.scroll')).scroll(direction, 500, tabIdOf(params));
       },
     });
     this.capabilities.set('browser.find', {
       permission: 'browser',
-      handler: async ({ params }) => (await bm(params)).find(String(params.query ?? ''), tabIdOf(params)),
+      handler: async ({ params }) => (await bm(params, 'browser.find')).find(String(params.query ?? ''), tabIdOf(params)),
     });
     this.capabilities.set('browser.walk', {
       permission: 'browser',
@@ -1053,8 +1080,8 @@ export class CapabilityHub {
         }
         const maxSteps = typeof params.maxSteps === 'number' ? params.maxSteps : undefined;
         return maxSteps !== undefined
-          ? (await bm(params)).walk(String(params.goal ?? ''), this.vlmAnalyzer, maxSteps, tabIdOf(params))
-          : (await bm(params)).walk(String(params.goal ?? ''), this.vlmAnalyzer, 5, tabIdOf(params));
+          ? (await bm(params, 'browser.walk')).walk(String(params.goal ?? ''), this.vlmAnalyzer, maxSteps, tabIdOf(params))
+          : (await bm(params, 'browser.walk')).walk(String(params.goal ?? ''), this.vlmAnalyzer, 5, tabIdOf(params));
       },
     });
     // ── tab management: the conversation-scoped view of the engine ──
@@ -1090,7 +1117,7 @@ export class CapabilityHub {
       permission: 'browser',
       handler: async ({ params }) => {
         const tabId = params.tabId ? String(params.tabId) : null;
-        (await bm(params)).setSplitPartner(tabId);
+        displayManagerOf(params).setSplitPartner(tabId);
         return { ok: true };
       },
     });

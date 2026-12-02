@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { BROWSER_HELPERS_JS } from './browser-helpers';
 import { ESCAPE_GUARD_JS } from './escape-guard';
 import { computeFitZoom } from './browser-fit';
+import { challengeKindOf, isChallengeTitle, type ChallengeKind } from './browser-challenge';
 import {
   ENGINE_UA,
   PLATFORM_TOKEN,
@@ -125,6 +126,29 @@ const ENGINE_WEB_PREFS = {
 const MAX_TABS = 8;
 
 /**
+ * Challenge detection is a session-wide webRequest hook (the browser partition
+ * is shared by every window's manager), so it is installed once and resolves
+ * the responding tab through this map. Values keep the manager's notify so a
+ * later window's manager still hears about its own tabs.
+ */
+const tabsByWebContentsId = new Map<number, (kind: ChallengeKind | null) => void>();
+let challengeWatcherInstalled = false;
+
+function installChallengeWatcher(ses: Electron.Session): void {
+  if (challengeWatcherInstalled) return;
+  challengeWatcherInstalled = true;
+  ses.webRequest.onHeadersReceived((details, callback) => {
+    callback({});
+    if (details.resourceType !== 'mainFrame') return;
+    const wcId = details.webContentsId;
+    if (typeof wcId !== 'number') return;
+    const entry = tabsByWebContentsId.get(wcId);
+    if (!entry) return;
+    entry(challengeKindOf(details.statusCode, details.responseHeaders ?? {}));
+  });
+}
+
+/**
  * One browser tab: a live engine view plus everything scoped to it. The
  * manager owns the tab SET and the one-visible invariant; a tab never manages
  * its own visibility or lifecycle.
@@ -141,6 +165,19 @@ class BrowserTab {
    * must look like a plain Electron tab (see the injectHelpers call sites).
    */
   automationActive = false;
+  /**
+   * The tab's last navigation was a DISPLAY load (`openUrl`, the address bar /
+   * new tab / restore path). Automation attaching to such a tab is how a
+   * "just browsing" page turns into a flagged one (see connect()), so the
+   * manager names the capability that did it in the log.
+   */
+  displayLoaded = false;
+  /** Challenge state from the last main-frame response headers (null = none). */
+  headerChallenge: ChallengeKind | null = null;
+  /** Challenge state inferred from the document title (some pages lack the header). */
+  titleChallenge = false;
+  /** The effective challenge the panel shows; null when the tab is clear. */
+  challengeKind: ChallengeKind | null = null;
   /** The CDP 'message' handler connect() registered; removed on disconnect. */
   debuggerMessageHandler:
     | ((event: Electron.Event, method: string, params: Record<string, unknown>) => void)
@@ -257,6 +294,7 @@ export class BrowserManager {
   private sessionConfigured = false;
   private urlChangedCallbacks: UrlChangedCallback[] = [];
   private windowOpenCallbacks: WindowOpenCallback[] = [];
+  private challengeCallbacks: ((tabId: string, kind: ChallengeKind | null) => void)[] = [];
   /** Tabs closed by the LRU cap: their URL survives so re-activation reloads. */
   private evictedTabs = new Map<string, { url: string; title: string }>();
   /** Serializes surface borrows (see withTabSurface). */
@@ -699,6 +737,18 @@ export class BrowserManager {
     ensureBrowserSessionCookieWatcher();
     this.presentUserAgent(t, ENGINE_UA);
 
+    // Anti-bot challenge detection. The header signal arrives on the session
+    // (see installChallengeWatcher); this map is how that hook finds the tab.
+    // The title is a fallback for challenge pages that ship no marker.
+    tabsByWebContentsId.set(wc.id, (kind) => {
+      t.headerChallenge = kind;
+      this.syncChallenge(t);
+    });
+    wc.on('page-title-updated', () => {
+      t.titleChallenge = isChallengeTitle(wc.getTitle() || '');
+      this.syncChallenge(t);
+    });
+
     // ── User agent follows the main frame ──
     // Google's sign-in refuses an anonymous Chrome and accepts Electron's own
     // UA; everything else keeps Chrome's (see ./browser-user-agent). The UA is
@@ -757,9 +807,19 @@ export class BrowserManager {
         const revised = navigationRequestHeaders(details.requestHeaders, details.url, this.userAgents);
         callback(revised ? { requestHeaders: revised } : {});
       });
-      ses.setPermissionRequestHandler((_wc, _permission, callback) => {
-        callback(true);
+      ses.setPermissionRequestHandler((_wc, permission, callback) => {
+        // A browser in which nobody ever clicked "allow" must not already hold
+        // notification permission. Granting everything by default is both a
+        // privacy hole (any page can push) and a fingerprint tell — real Chrome
+        // answers "default" until asked. Everything else keeps the old grant,
+        // since the embedded browser has no prompt UI to ask with.
+        callback(permission !== 'notifications');
       });
+      // Request handler alone leaves navigator.permissions.query and
+      // Notification.permission reporting the old answer; the check handler is
+      // what those readers consult.
+      ses.setPermissionCheckHandler((_wc, permission) => permission !== 'notifications');
+      installChallengeWatcher(ses);
       this.sessionConfigured = true;
     }
 
@@ -853,6 +913,7 @@ export class BrowserManager {
       console.warn('[BrowserManager] page requested close:', t.id);
     });
     wc.on('destroyed', () => {
+      tabsByWebContentsId.delete(wc.id);
       // Deferred: `destroyed` fires from inside Chromium's own teardown, and
       // closeTab() detaches the view and closes the webContents — re-entering
       // the view tree there is exactly where a native crash lives.
@@ -975,10 +1036,20 @@ export class BrowserManager {
    * is none). Debugger sessions are per tab and attach lazily — eight tabs
    * must not hold eight idle CDP sessions from boot.
    */
-  async connect(tabId?: string): Promise<void> {
+  async connect(tabId?: string, reason?: string): Promise<void> {
     let t = this.tab(tabId);
     if (!t) {
       t = this.createTab({ activate: true });
+    }
+    // Lazy automation on a tab the user opened for plain browsing is exactly
+    // how zhipin.com-style anti-bot pages get flagged (they watch for the
+    // debugger). The affordance split keeps this rare — display calls use
+    // manager methods, never connect() — so say who crossed the line.
+    if (t.displayLoaded && !t.automationActive) {
+      console.warn(
+        `[BrowserManager] automation attached to display tab ${t.id}` +
+          (reason ? ` via ${reason}` : ''),
+      );
     }
     const wc = t.wc;
     // Increase max listeners
@@ -1142,6 +1213,7 @@ export class BrowserManager {
   async openUrl(url: string, tabId?: string): Promise<{ url: string; title: string }> {
     const t = this.requireTab(tabId);
     if (!t.alive()) throw new Error('Browser tab not available');
+    t.displayLoaded = true;
     await new Promise<void>((resolve, reject) => {
       const wc = t.wc;
       let settled = false;
@@ -1376,6 +1448,8 @@ export class BrowserManager {
     const maxGateRetries = options?.maxGateRetries ?? 2;
 
     t.isNavigating = true;
+    // Automation navigation: this tab is no longer "just displaying".
+    t.displayLoaded = false;
     this.cancelScheduledZoom(t);
     try {
       // Use webContents.loadURL() for navigation — handles redirects natively
@@ -3590,6 +3664,23 @@ export class BrowserManager {
   /** Register interest in popup-open attempts (window.open / target=_blank). */
   onWindowOpen(cb: WindowOpenCallback): void {
     this.windowOpenCallbacks.push(cb);
+  }
+
+  /**
+   * Register a callback for anti-bot challenge transitions on a tab (a
+   * Cloudflare "checking your browser" page appearing or clearing). Fires
+   * only on change, from native signals — never from page script.
+   */
+  onChallengeChange(cb: (tabId: string, kind: ChallengeKind | null) => void): void {
+    this.challengeCallbacks.push(cb);
+  }
+
+  /** Merge the two challenge signals and notify listeners on a real change. */
+  private syncChallenge(t: BrowserTab): void {
+    const kind = t.headerChallenge ?? (t.titleChallenge ? 'cloudflare' : null);
+    if (t.challengeKind === kind) return;
+    t.challengeKind = kind;
+    this.challengeCallbacks.forEach((cb) => cb(t.id, kind));
   }
 
   /** ——— Viewport ——— */
