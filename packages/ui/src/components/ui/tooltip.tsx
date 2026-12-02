@@ -3,8 +3,56 @@ import * as TooltipPrimitive from '@radix-ui/react-tooltip';
 import { cn } from '@/lib/utils';
 
 const TooltipProvider = TooltipPrimitive.Provider;
-const Tooltip = TooltipPrimitive.Root;
 const TooltipTrigger = TooltipPrimitive.Trigger;
+
+/**
+ * Window event the host fires when the renderer can no longer see the pointer:
+ * it moved onto a native pane (a WebContentsView stacked above the DOM — those
+ * swallow hover, so no `pointerleave` ever reaches the trigger) or the window
+ * lost focus. Without this, a title-bar tooltip stays open after the pointer
+ * leaves the DOM layer, hovering over the page it is supposed to describe.
+ */
+export const TOOLTIP_DISMISS_EVENT = 'pi:tooltip-dismiss';
+
+/**
+ * Radix has no imperative close, so every tooltip is controlled here and the
+ * dismiss event (plus window blur) resets it. Props stay compatible with
+ * `TooltipPrimitive.Root`: a caller passing `open` keeps control.
+ */
+function Tooltip({
+  open: openProp,
+  onOpenChange,
+  children,
+  ...props
+}: React.ComponentPropsWithoutRef<typeof TooltipPrimitive.Root>) {
+  const controlled = openProp !== undefined;
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(false);
+  const open = controlled ? openProp : uncontrolledOpen;
+
+  React.useEffect(() => {
+    if (controlled) return;
+    const dismiss = () => setUncontrolledOpen(false);
+    window.addEventListener(TOOLTIP_DISMISS_EVENT, dismiss);
+    window.addEventListener('blur', dismiss);
+    return () => {
+      window.removeEventListener(TOOLTIP_DISMISS_EVENT, dismiss);
+      window.removeEventListener('blur', dismiss);
+    };
+  }, [controlled]);
+
+  return (
+    <TooltipPrimitive.Root
+      {...props}
+      open={open}
+      onOpenChange={(next) => {
+        onOpenChange?.(next);
+        if (!controlled) setUncontrolledOpen(next);
+      }}
+    >
+      {children}
+    </TooltipPrimitive.Root>
+  );
+}
 
 const TooltipContent = React.forwardRef<
   React.ElementRef<typeof TooltipPrimitive.Content>,

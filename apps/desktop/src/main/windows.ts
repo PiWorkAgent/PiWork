@@ -605,6 +605,19 @@ export class WindowRegistry implements BrowserRouter {
         windowId: ctx.windowId,
       });
     });
+    // Pointer entering a native pane (engine tab or plugin page) never reaches
+    // the shell's DOM — there is no `pointerleave` on the view it left behind.
+    // Tell the shell so it dismisses anything its DOM kept open (tooltips);
+    // otherwise a title-bar tooltip stays floating over the page.
+    let lastDismiss = 0;
+    const dismissShellTooltips = (): void => {
+      const now = Date.now();
+      if (now - lastDismiss < 200) return;
+      lastDismiss = now;
+      if (!ctx.win.isDestroyed()) ctx.win.webContents.send('pi:tooltip:dismiss');
+    };
+    ctx.browserManager.onNativeInput(dismissShellTooltips);
+    ctx.pluginWebViews?.onNativeInput(dismissShellTooltips);
     // window.open / target=_blank lands as a NEW TAB in the opener's window,
     // in the same conversation's bucket.
     ctx.browserManager.onWindowOpen((url, _disposition, sourceTabId) => {

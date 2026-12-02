@@ -72,6 +72,8 @@ function liveContents(view: WebContentsView): WebContents | null {
  */
 export class PluginWebViews {
   private readonly views = new Map<string, WebContentsView>();
+  /** Listeners for pointer activity inside a panel view (see onNativeInput). */
+  private readonly nativeInputCallbacks: (() => void)[] = [];
   /** Slots we have registered a handler for, so re-registration is cheap. */
   private readonly registered = new Set<string>();
   /**
@@ -126,7 +128,16 @@ export class PluginWebViews {
   }
 
   /**
-   * Route a `panel.mounted` report to the plugin page's view. The shell owns
+   * Register a callback for pointer activity inside a plugin panel view.
+   * A WebContentsView sits above the shell's DOM; once the pointer moves here
+   * the renderer gets no `pointerleave`, so anything it left open (a tooltip)
+   * would keep covering the panel. The window forwards this to the shell.
+   */
+  onNativeInput(cb: () => void): void {
+    this.nativeInputCallbacks.push(cb);
+  }
+
+  /** Route a `panel.mounted` report to the plugin page's view. The shell owns
    * the panel's open params; the view owns the MessagePort they must travel
    * on. Registered once per process by the window registry, which resolves
    * the sender window first — so two windows mounting the same panel each
@@ -694,6 +705,17 @@ export class PluginWebViews {
     });
     // Start hidden at 0×0: the renderer reports real bounds in show().
     view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+
+    // Pointer activity here is invisible to the shell's DOM (separate native
+    // view) — tell the window so it can dismiss shell tooltips/menus.
+    let lastPointerNote = 0;
+    view.webContents.on('input-event', (_event, input) => {
+      if (input.type !== 'mouseMove' && input.type !== 'mouseDown') return;
+      const now = Date.now();
+      if (now - lastPointerNote < 250) return;
+      lastPointerNote = now;
+      this.nativeInputCallbacks.forEach((cb) => cb());
+    });
 
     // A plugin page must not escape the panel system. `window.open` /
     // target=_blank would pop a child window outside the app's layout, and a

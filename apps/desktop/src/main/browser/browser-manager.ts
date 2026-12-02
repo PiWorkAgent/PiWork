@@ -295,6 +295,8 @@ export class BrowserManager {
   private urlChangedCallbacks: UrlChangedCallback[] = [];
   private windowOpenCallbacks: WindowOpenCallback[] = [];
   private challengeCallbacks: ((tabId: string, kind: ChallengeKind | null) => void)[] = [];
+  /** Listeners for pointer activity inside any engine view (see onNativeInput). */
+  private nativeInputCallbacks: (() => void)[] = [];
   /** Tabs closed by the LRU cap: their URL survives so re-activation reloads. */
   private evictedTabs = new Map<string, { url: string; title: string }>();
   /** Serializes surface borrows (see withTabSurface). */
@@ -747,6 +749,18 @@ export class BrowserManager {
     wc.on('page-title-updated', () => {
       t.titleChallenge = isChallengeTitle(wc.getTitle() || '');
       this.syncChallenge(t);
+    });
+
+    // Pointer activity in the engine view: the shell's DOM never sees the
+    // pointer again once it moves here (different native view), so it must be
+    // told to dismiss anything it left open (tooltips, hover popovers).
+    let lastPointerNote = 0;
+    wc.on('input-event', (_event, input) => {
+      if (input.type !== 'mouseMove' && input.type !== 'mouseDown') return;
+      const now = Date.now();
+      if (now - lastPointerNote < 250) return;
+      lastPointerNote = now;
+      this.nativeInputCallbacks.forEach((cb) => cb());
     });
 
     // ── User agent follows the main frame ──
@@ -3664,6 +3678,17 @@ export class BrowserManager {
   /** Register interest in popup-open attempts (window.open / target=_blank). */
   onWindowOpen(cb: WindowOpenCallback): void {
     this.windowOpenCallbacks.push(cb);
+  }
+
+  /**
+   * Register a callback for pointer activity inside an engine view. A native
+   * WebContentsView is stacked above the shell's DOM: once the pointer moves
+   * onto it, the renderer never sees a `pointerleave`, so DOM layers (a
+   * tooltip, a hover menu) would stay open and keep covering the page. The
+   * window forwards this to the shell, which dismisses them.
+   */
+  onNativeInput(cb: () => void): void {
+    this.nativeInputCallbacks.push(cb);
   }
 
   /**

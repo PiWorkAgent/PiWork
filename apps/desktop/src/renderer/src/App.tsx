@@ -25,6 +25,7 @@ import {
   getPluginBridge,
   toast,
   useI18n,
+  TOOLTIP_DISMISS_EVENT,
 } from '@pi/ui';
 import { AppShell } from '@pi/ui';
 import { LayoutToggles, PanelTabs } from '@pi/ui';
@@ -406,6 +407,21 @@ function AppContent() {
     api.on('pi:os:dropped-files', (payload) => {
       const paths = (payload as { paths?: string[] } | undefined)?.paths;
       if (Array.isArray(paths) && paths.length > 0) void openDroppedPaths(paths);
+    });
+  }, []);
+
+  // The pointer moved onto a native pane (engine tab or plugin page). The shell
+  // DOM gets no `pointerleave` for that — the separate view took the pointer —
+  // so anything it kept open (a title-bar tooltip) would float over the page
+  // until something else moved. Re-broadcast as a DOM event the tooltip layer
+  // listens for.
+  useEffect(() => {
+    const api = (window as unknown as {
+      electronAPI?: { on?: (channel: string, cb: (payload: unknown) => void) => void };
+    }).electronAPI;
+    if (!api?.on) return;
+    api.on('pi:tooltip:dismiss', () => {
+      window.dispatchEvent(new Event(TOOLTIP_DISMISS_EVENT));
     });
   }, []);
 
