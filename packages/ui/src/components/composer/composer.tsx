@@ -306,7 +306,7 @@ export function Composer() {
 
         addAttachment({
           id,
-          name: file.name,
+          name: file.name || (attType === 'image' ? 'image.png' : 'file'),
           type: attType,
           size: file.size,
           mimeType: file.type || 'application/octet-stream',
@@ -1599,6 +1599,7 @@ export function Composer() {
           showMenu={showSlashMenu || showMentionMenu}
           onMenuNavigate={handleMenuNavigate}
           onMenuSelect={handleMenuSelect}
+          onFilesPasted={handleFilesSelected}
           isStreaming={isStreaming}
           onSteerSubmit={handleSteerSubmit}
           onFollowUpSubmit={handleFollowUpSubmit}

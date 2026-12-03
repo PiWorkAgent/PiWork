@@ -23,6 +23,8 @@ interface ComposerInputProps {
   showMenu?: boolean;
   onMenuNavigate?: (direction: 'up' | 'down') => void;
   onMenuSelect?: () => void;
+  /** Called when files (e.g. a pasted screenshot) land in the clipboard */
+  onFilesPasted?: (files: File[]) => void;
   /** Called when Ctrl+Enter is pressed while streaming: steer the agent */
   onSteerSubmit?: () => void;
   /** Called when Enter is pressed while streaming: queue a follow-up */
@@ -122,6 +124,7 @@ export function ComposerInput({
   showMenu = false,
   onMenuNavigate,
   onMenuSelect,
+  onFilesPasted,
   onSteerSubmit,
   onFollowUpSubmit,
   isStreaming = false,
@@ -223,13 +226,28 @@ export function ComposerInput({
     flushToStore(text);
   }, [flushToStore]);
 
-  const handlePaste = useCallback((e: React.ClipboardEvent) => {
-    e.preventDefault();
-    const text = e.clipboardData.getData('text/plain');
-    if (text) {
-      document.execCommand('insertText', false, text);
-    }
-  }, []);
+  const handlePaste = useCallback(
+    (e: React.ClipboardEvent) => {
+      // A pasted screenshot (or a file copied in Finder) arrives as clipboard
+      // files, not text. Hand those to the composer as attachments instead of
+      // letting the default insert nothing. Any text alongside it still lands.
+      const files = Array.from(e.clipboardData.files ?? []);
+      const text = e.clipboardData.getData('text/plain');
+      if (files.length > 0 && onFilesPasted) {
+        e.preventDefault();
+        onFilesPasted(files);
+        if (text) {
+          document.execCommand('insertText', false, text);
+        }
+        return;
+      }
+      e.preventDefault();
+      if (text) {
+        document.execCommand('insertText', false, text);
+      }
+    },
+    [onFilesPasted],
+  );
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLDivElement>) => {
