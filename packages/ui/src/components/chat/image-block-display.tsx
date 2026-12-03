@@ -63,15 +63,15 @@ export function ImageBlockDisplay({ block, isStreaming, compact }: ImageBlockDis
     </Dialog>
   );
 
-  // Attachments (user-sent images) stay a compact tile — the picture is one
-  // click away in the lightbox, the conversation stays readable otherwise.
+  // Attachments (user-sent images) stay a compact thumbnail — the picture is
+  // one click away in the lightbox, the conversation stays readable otherwise.
   if (compact) {
     return (
       <>
         <button
           type="button"
           onClick={() => setLightboxOpen(true)}
-          className="my-1 flex max-w-full items-center gap-2 rounded-lg border bg-muted/30 p-1 pr-2.5 text-left hover:bg-muted/50"
+          className="my-1 block cursor-zoom-in"
           title={t('查看原图')}
         >
           <img
@@ -80,9 +80,6 @@ export function ImageBlockDisplay({ block, isStreaming, compact }: ImageBlockDis
             onError={() => setHasError(true)}
             className="max-h-14 max-w-[10rem] rounded-md object-contain"
           />
-          <span className="max-w-[10rem] truncate text-xs text-muted-foreground">
-            {block.content || t('附件图片')}
-          </span>
         </button>
         {lightbox}
       </>
