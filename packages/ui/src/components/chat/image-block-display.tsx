@@ -8,9 +8,11 @@ import type { ImageBlock } from '@pi/types';
 interface ImageBlockDisplayProps {
   block: ImageBlock;
   isStreaming?: boolean;
+  /** Compact thumbnail (user attachments) instead of a full inline image. */
+  compact?: boolean;
 }
 
-export function ImageBlockDisplay({ block, isStreaming }: ImageBlockDisplayProps) {
+export function ImageBlockDisplay({ block, isStreaming, compact }: ImageBlockDisplayProps) {
   const { t } = useI18n();
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [hasError, setHasError] = useState(false);
@@ -37,6 +39,53 @@ export function ImageBlockDisplay({ block, isStreaming }: ImageBlockDisplayProps
         <ImageOff className="h-4 w-4 text-muted-foreground" />
         <span className="text-xs text-muted-foreground">{t('图片不可用')}</span>
       </div>
+    );
+  }
+
+  const lightbox = (
+    <Dialog open={lightboxOpen} onOpenChange={setLightboxOpen}>
+      <DialogContent className="max-w-[90vw] max-h-[90vh] p-0 bg-background/95 border-none">
+        <div className="relative flex items-center justify-center p-2">
+          <button
+            onClick={() => setLightboxOpen(false)}
+            className="absolute top-2 right-2 z-10 rounded-full bg-background/60 p-1.5 hover:bg-background/80"
+            aria-label={t('关闭')}
+          >
+            <X className="h-4 w-4" />
+          </button>
+          <img
+            src={dataUrl}
+            alt={block.content || t('附件图片')}
+            className="max-w-full max-h-[85vh] object-contain rounded-md"
+          />
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+
+  // Attachments (user-sent images) stay a compact tile — the picture is one
+  // click away in the lightbox, the conversation stays readable otherwise.
+  if (compact) {
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => setLightboxOpen(true)}
+          className="my-1 flex max-w-full items-center gap-2 rounded-lg border bg-muted/30 p-1 pr-2.5 text-left hover:bg-muted/50"
+          title={t('查看原图')}
+        >
+          <img
+            src={dataUrl}
+            alt={block.content || t('附件图片')}
+            onError={() => setHasError(true)}
+            className="max-h-14 max-w-[10rem] rounded-md object-contain"
+          />
+          <span className="max-w-[10rem] truncate text-xs text-muted-foreground">
+            {block.content || t('附件图片')}
+          </span>
+        </button>
+        {lightbox}
+      </>
     );
   }
 
@@ -73,25 +122,7 @@ export function ImageBlockDisplay({ block, isStreaming }: ImageBlockDisplayProps
         </div>
       </div>
 
-      {/* Lightbox */}
-      <Dialog open={lightboxOpen} onOpenChange={setLightboxOpen}>
-        <DialogContent className="max-w-[90vw] max-h-[90vh] p-0 bg-background/95 border-none">
-          <div className="relative flex items-center justify-center p-2">
-            <button
-              onClick={() => setLightboxOpen(false)}
-              className="absolute top-2 right-2 z-10 rounded-full bg-background/60 p-1.5 hover:bg-background/80"
-              aria-label={t('关闭')}
-            >
-              <X className="h-4 w-4" />
-            </button>
-            <img
-              src={dataUrl}
-              alt={block.content || t('附件图片')}
-              className="max-w-full max-h-[85vh] object-contain rounded-md"
-            />
-          </div>
-        </DialogContent>
-      </Dialog>
+      {lightbox}
     </>
   );
 }

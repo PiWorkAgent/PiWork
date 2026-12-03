@@ -64,6 +64,7 @@ function renderBlocks(
   toolTimings: Map<string, number>,
   suppressedCards?: ReadonlySet<string>,
   suppressedFilePaths?: ReadonlySet<string>,
+  compactImages?: boolean,
 ) {
   const resultMap = new Map<string, ToolResultBlock>();
   const elements: React.ReactNode[] = [];
@@ -120,7 +121,7 @@ function renderBlocks(
         break;
       case 'image':
         elements.push(
-          <ImageBlockDisplay key={block.id} block={block as ImageBlock} isStreaming={isStreaming} />,
+          <ImageBlockDisplay key={block.id} block={block as ImageBlock} isStreaming={isStreaming} compact={compactImages} />,
         );
         break;
       default:
@@ -346,7 +347,7 @@ function MessageBubbleImpl({
             ) : null}
             {hasUserMedia && (
               <div className="flex flex-col gap-1 mt-1 max-w-full">
-                {renderBlocks(userMediaBlocks, !!isStreaming, toolTimings)}
+                {renderBlocks(userMediaBlocks, !!isStreaming, toolTimings, undefined, undefined, true)}
               </div>
             )}
           </div>
