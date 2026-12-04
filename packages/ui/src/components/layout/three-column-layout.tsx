@@ -849,6 +849,7 @@ export function ThreeColumnLayout({
             Unmounting would take that path with it. */}
         <div
           style={{ order: order.center }}
+          data-pi-column="center"
           className={cn('min-w-0 flex-1 overflow-hidden', !centerPanelOpen && 'hidden')}
         >
           {centerPanel}

@@ -28,7 +28,7 @@ import { useI18n, type MessageKey } from '@/i18n';
 import { useCommandStore, commandDescription, type RegisteredCommand } from '@/stores/command-store';
 import { toast } from '@/stores/toast-store';
 import { usePluginStore } from '@/stores/plugin-store';
-import { canSaveAttachment, pathForFile, saveAttachmentToWorkspace } from '@/lib/os-drop';
+import { canSaveAttachment, isOsFileDrag, pathForFile, saveAttachmentToWorkspace } from '@/lib/os-drop';
 import type { Attachment, ContentBlock, Config, PluginMessageData, SavedAttachment, Skill } from '@pi/types';
 import { SKILL_REFERENCE_MARKER } from '@pi/types';
 
@@ -359,6 +359,54 @@ export function Composer() {
     },
     [handleFilesSelected, setIsDragging],
   );
+
+  // Files dropped anywhere over the chat column (message list included) land
+  // in this composer, not only drops straight onto the input. The input
+  // container has its own handlers above; this window-level pass covers the
+  // rest of the column and skips the input so a drop is never attached twice.
+  // Drops on other columns (file tree, panels) keep their own targets.
+  useEffect(() => {
+    const insideChatColumn = (target: EventTarget | null) =>
+      target instanceof Element && target.closest('[data-pi-column="center"]') != null;
+    const insideComposerInput = (target: EventTarget | null) =>
+      target instanceof Element && target.closest('[data-composer-input]') != null;
+
+    const onWindowDragOver = (event: globalThis.DragEvent) => {
+      if (!isOsFileDrag(event.dataTransfer)) return;
+      if (!insideChatColumn(event.target)) {
+        setIsDragging(false);
+        return;
+      }
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+      if (!insideComposerInput(event.target)) setIsDragging(true);
+    };
+
+    const onWindowDragLeave = (event: globalThis.DragEvent) => {
+      // Leaving the window clears the hint; moving between children does not.
+      if (event.relatedTarget == null) setIsDragging(false);
+    };
+
+    const onWindowDrop = (event: globalThis.DragEvent) => {
+      if (!isOsFileDrag(event.dataTransfer)) return;
+      setIsDragging(false);
+      if (insideComposerInput(event.target) || !insideChatColumn(event.target)) return;
+      event.preventDefault();
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      if (files.length > 0) {
+        handleFilesSelected(files);
+      }
+    };
+
+    window.addEventListener('dragover', onWindowDragOver);
+    window.addEventListener('dragleave', onWindowDragLeave);
+    window.addEventListener('drop', onWindowDrop);
+    return () => {
+      window.removeEventListener('dragover', onWindowDragOver);
+      window.removeEventListener('dragleave', onWindowDragLeave);
+      window.removeEventListener('drop', onWindowDrop);
+    };
+  }, [handleFilesSelected, setIsDragging]);
 
   const handlePreviewAttachment = useCallback(
     (attachment: Attachment) => {
@@ -1561,6 +1609,7 @@ export function Composer() {
       {/* Input area with drag-drop */}
       <div
         className="relative mx-3 mt-3"
+        data-composer-input=""
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
