@@ -374,12 +374,16 @@ export function Composer() {
     const onWindowDragOver = (event: globalThis.DragEvent) => {
       if (!isOsFileDrag(event.dataTransfer)) return;
       if (!insideChatColumn(event.target)) {
-        setIsDragging(false);
+        if (useComposerStore.getState().isDragging) setIsDragging(false);
         return;
       }
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-      if (!insideComposerInput(event.target)) setIsDragging(true);
+      // dragover repeats many times per second; only touch the store when the
+      // flag actually changes, or the whole composer re-renders on every tick.
+      if (!insideComposerInput(event.target) && !useComposerStore.getState().isDragging) {
+        setIsDragging(true);
+      }
     };
 
     const onWindowDragLeave = (event: globalThis.DragEvent) => {
