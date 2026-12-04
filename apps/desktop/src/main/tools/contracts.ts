@@ -17,7 +17,7 @@
  */
 
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
-import type { ToolContract } from '@pi/types';
+import { PANELS_TOOL_NAME, type ToolContract } from '@pi/types';
 
 export type ContractSource = 'manifest' | 'host' | 'core';
 
@@ -136,6 +136,15 @@ export const CORE_CONTRACTS: Record<string, ToolContract> = {
   context_audit: {
     domain: 'context',
     summary: "Report the agent's standing context (system prompt, files, skills, tool schemas) and its token cost.",
+  },
+  [PANELS_TOOL_NAME]: {
+    domain: 'ui',
+    summary: 'List the panels and tabs open in the right column, with the file/URL each shows and the focused one.',
+    guidelines: [
+      "When the user refers to something that is open without naming it ('这个文件', '当前页面', '右边那个'), call panels_list before asking which one or guessing.",
+      'Before resolving a file or page the user NAMED with files_search, ls or a guessed path, call panels_list first — it may already be open, and the exact path/URL is right there.',
+      'The right column follows the conversation: tabs you see are the ones this conversation opened.',
+    ],
   },
 };
 

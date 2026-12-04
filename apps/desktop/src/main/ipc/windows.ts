@@ -125,4 +125,14 @@ export function registerWindowIpcHandlers(windows: WindowRegistry): void {
       return ctx.pluginWebViews.handlePanelActivated(msg);
     },
   );
+
+  // The renderer's answer to a right-column snapshot request (the agent's
+  // `panels_list` tool). Only the shell renderer may answer, and only for the
+  // request this window was asked.
+  ipcMain.handle('pi:panel:snapshot-reply', (event, payload: unknown) => {
+    const ctx = hostWindowOf(event);
+    if (!ctx) return { ok: false, error: 'untrusted sender' };
+    windows.resolvePanelSnapshot(ctx.windowId, payload);
+    return { ok: true };
+  });
 }

@@ -16,6 +16,7 @@ export { Select, SelectGroup, SelectValue, SelectTrigger, SelectContent, SelectL
 
 export { cn, isTextEditableFile, isPreviewableInRightPanel, openWithSystemApp } from './lib/utils';
 export { openDroppedPaths } from './lib/open-dropped';
+export { panelSnapshotFor } from './lib/panel-snapshot';
 
 // Multi-window helpers (no-ops in the web build).
 export {

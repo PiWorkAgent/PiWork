@@ -12,6 +12,7 @@ import {
   usePluginStore,
   usePanelStore,
   panelIdOfTab,
+  panelSnapshotFor,
   useCommandStore,
   usePermissionStore,
   initPermissionBridge,
@@ -434,6 +435,31 @@ function AppContent() {
     api.on('pi:os:dropped-files', (payload) => {
       const paths = (payload as { paths?: string[] } | undefined)?.paths;
       if (Array.isArray(paths) && paths.length > 0) void openDroppedPaths(paths);
+    });
+  }, []);
+
+  // The agent's `panels_list` tool asks what the right column holds. The panel
+  // store is the only complete answer (plugin backends miss hibernated tabs),
+  // so main asks the window that shows the calling conversation and this
+  // renderer answers from the store.
+  useEffect(() => {
+    const api = (window as unknown as {
+      electronAPI?: {
+        on?: (channel: string, cb: (payload: unknown) => void) => void;
+        invoke?: (channel: string, ...args: unknown[]) => Promise<unknown>;
+      };
+    }).electronAPI;
+    if (!api?.on || !api.invoke) return;
+    const invoke = api.invoke;
+    api.on('pi:panel:snapshot-request', (payload) => {
+      const p = payload as { requestId?: string; sessionId?: string | null } | undefined;
+      if (!p?.requestId) return;
+      const snapshot = panelSnapshotFor(p.sessionId ?? null, {
+        columnOpen: useUIStore.getState().rightPanelOpen,
+      });
+      void invoke('pi:panel:snapshot-reply', { requestId: p.requestId, snapshot }).catch(
+        () => undefined,
+      );
     });
   }, []);
 

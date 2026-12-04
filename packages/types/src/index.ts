@@ -11,6 +11,7 @@ export * from './slash-command.js';
 export * from './skill.js';
 export * from './usage.js';
 export * from './agent-context.js';
+export * from './panel-context.js';
 export * from './storage.js';
 export * from './network.js';
 export * from './permission.js';

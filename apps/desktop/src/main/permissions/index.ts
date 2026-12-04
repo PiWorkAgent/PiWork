@@ -3,6 +3,7 @@ import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import {
   ASK_TOOL_NAME,
   isPermissionDecision,
+  PANELS_TOOL_NAME,
   permissionRuleKey,
   TODO_TOOL_NAME,
   type PermissionDecision,
@@ -44,6 +45,9 @@ export type { PermissionMode, PermissionDecision, PermissionRequestPayload };
  */
 const READ_ONLY_TOOLS = new Set([
   'read', 'ls', 'find', 'grep', TODO_TOOL_NAME, ASK_TOOL_NAME,
+  // Lists which panels/tabs are open; it reads the shell's own view state and
+  // touches nothing outside the app.
+  PANELS_TOOL_NAME,
   // Discovery only: it lists tool metadata and enables nothing. MCP tools
   // themselves stay high-risk — they are third-party code and can do anything.
   'tool_search',

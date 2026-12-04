@@ -61,5 +61,40 @@ export const net = {
     throw new Error('net.fetch is not available in unit tests');
   },
 };
+/** Display/session/image APIs touched only inside functions, never at import. */
+export const screen = {
+  getPrimaryDisplay: () => ({
+    workAreaSize: { width: 1440, height: 900 },
+    bounds: { x: 0, y: 0, width: 1440, height: 900 },
+    workArea: { x: 0, y: 0, width: 1440, height: 900 },
+  }),
+  getDisplayNearestPoint: () => ({
+    workAreaSize: { width: 1440, height: 900 },
+    bounds: { x: 0, y: 0, width: 1440, height: 900 },
+    workArea: { x: 0, y: 0, width: 1440, height: 900 },
+  }),
+  getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+  getAllDisplays: () => [],
+};
+export const session = {
+  fromPartition: () => ({}),
+  defaultSession: {},
+};
+export const nativeImage = {
+  createFromPath: () => ({ isEmpty: () => true }),
+  createEmpty: () => ({ isEmpty: () => true }),
+};
 
-export default { ipcMain, utilityProcess, app, shell, BrowserWindow, dialog, Notification, net };
+export default {
+  ipcMain,
+  utilityProcess,
+  app,
+  shell,
+  BrowserWindow,
+  dialog,
+  Notification,
+  net,
+  screen,
+  session,
+  nativeImage,
+};

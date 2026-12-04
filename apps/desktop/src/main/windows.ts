@@ -10,6 +10,7 @@ import { TabRegistry } from '@main/browser/tab-registry';
 import { LiveSlotRegistry } from './plugins/slots';
 import { PluginWebViews } from './plugins/plugin-webview';
 import type { BrowserRouter, BrowserTarget } from './plugins/capability-hub';
+import type { PanelSnapshot } from '@pi/types';
 import type { PluginSystem } from './plugins';
 
 /**
@@ -99,6 +100,19 @@ export class WindowRegistry implements BrowserRouter {
   private lastRunState: SessionState | null = null;
   /** Last theme tokens pushed by any shell renderer; replayed into new windows. */
   private themeTokens: Record<string, string> | null = null;
+  /**
+   * Panel-snapshot requests waiting on a window's renderer. The renderer owns
+   * the right column; a host tool asks it on demand instead of pushing state
+   * on every tab change.
+   */
+  private panelSnapshotWaiters = new Map<
+    string,
+    {
+      ctx: WindowContext;
+      resolve: (snapshot: PanelSnapshot | null) => void;
+      timer: NodeJS.Timeout;
+    }
+  >();
   private nextWindowId = 1;
   private system: PluginSystem | null = null;
   private hooks: WindowHooks = {};
@@ -354,6 +368,15 @@ export class WindowRegistry implements BrowserRouter {
   }
 
   private destroy(ctx: WindowContext): void {
+    // A tool call waiting on this window's renderer must not sit out its
+    // timeout after the window is gone.
+    for (const [requestId, waiter] of [...this.panelSnapshotWaiters]) {
+      if (waiter.ctx.windowId !== ctx.windowId) continue;
+      clearTimeout(waiter.timer);
+      this.panelSnapshotWaiters.delete(requestId);
+      waiter.resolve(null);
+    }
+
     const sessions = new Set<string>();
     if (ctx.activeSessionId) sessions.add(ctx.activeSessionId);
     for (const [sessionId, ownerId] of [...this.lastRunOwners]) {
@@ -542,6 +565,82 @@ export class WindowRegistry implements BrowserRouter {
 
   broadcast(channel: string, payload: unknown): void {
     for (const ctx of this.byWindowId.values()) this.send(ctx.win, channel, payload);
+  }
+
+  // ── right-column snapshots (the agent's panels_list tool) ──
+
+  /**
+   * Ask the window showing `sessionId` what its right column holds.
+   *
+   * The renderer owns the panel store, so the request goes there and the
+   * answer comes back through `resolvePanelSnapshot`. Resolves null when no
+   * window exists, the renderer does not answer in time, or that window closes
+   * first — the tool then says the state is unavailable instead of hanging a
+   * turn on a dead renderer.
+   */
+  rightPanelSnapshot(
+    sessionId: string | null | undefined,
+    timeoutMs = 1500,
+  ): Promise<PanelSnapshot | null> {
+    const ctx = this.forSession(sessionId) ?? this.focused() ?? this.first();
+    if (!ctx || ctx.win.isDestroyed() || ctx.win.webContents.isDestroyed()) {
+      return Promise.resolve(null);
+    }
+    const requestId = randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.panelSnapshotWaiters.delete(requestId);
+        resolve(null);
+      }, timeoutMs);
+      this.panelSnapshotWaiters.set(requestId, { ctx, resolve, timer });
+      this.send(ctx.win, 'pi:panel:snapshot-request', { requestId, sessionId: sessionId ?? null });
+    });
+  }
+
+  /** A renderer answered a snapshot request; ignore late replies and impostors. */
+  resolvePanelSnapshot(windowId: number, payload: unknown): void {
+    const p = payload as { requestId?: unknown; snapshot?: unknown } | null;
+    const requestId = typeof p?.requestId === 'string' ? p.requestId : '';
+    const waiter = this.panelSnapshotWaiters.get(requestId);
+    if (!waiter || waiter.ctx.windowId !== windowId) return;
+    this.panelSnapshotWaiters.delete(requestId);
+    clearTimeout(waiter.timer);
+    const snapshot = p?.snapshot;
+    waiter.resolve(
+      snapshot && typeof snapshot === 'object'
+        ? this.enrichPanelSnapshot(waiter.ctx, snapshot as PanelSnapshot)
+        : null,
+    );
+  }
+
+  /**
+   * Turn a browser tab's internal engine id into the URL a model can act on.
+   *
+   * The browser plugin reports each host tab as `{ engineTabId }` — the id is
+   * what the plugin uses to bind a tab to its engine view, not something the
+   * agent can read. The engine itself is host-owned and knows the URL.
+   */
+  private enrichPanelSnapshot(ctx: WindowContext, snapshot: PanelSnapshot): PanelSnapshot {
+    if (!snapshot.tabs?.length) return snapshot;
+    const engine = new Map<string, string>();
+    const tabs = snapshot.tabs.map((tab) => {
+      const engineId =
+        typeof tab.params?.engineTabId === 'string' ? tab.params.engineTabId : '';
+      const params: Record<string, unknown> = { ...(tab.params ?? {}) };
+      delete params.engineTabId;
+      if (engineId) {
+        if (engine.size === 0) {
+          for (const info of ctx.browserManager.tabList()) engine.set(info.id, info.url);
+        }
+        const url = engine.get(engineId);
+        if (url) params.url = url;
+      }
+      return {
+        ...tab,
+        ...(Object.keys(params).length > 0 ? { params } : { params: undefined }),
+      };
+    });
+    return { ...snapshot, tabs };
   }
 
   setTheme(tokens: Record<string, string>): void {

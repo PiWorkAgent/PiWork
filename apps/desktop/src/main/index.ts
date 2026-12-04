@@ -521,6 +521,7 @@ if (!gotLock) {
         if (!ctx?.workspacePath) return null;
         return { id: ctx.workspaceId ?? ctx.workspacePath, path: ctx.workspacePath };
       },
+      readPanelSnapshot: (sessionId) => windows.rightPanelSnapshot(sessionId),
     });
 
     // Plugin kernel boot. The SDK IPC handlers above are already live, so a

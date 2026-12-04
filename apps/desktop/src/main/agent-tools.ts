@@ -17,6 +17,7 @@ import {
   MAX_ASK_QUESTIONS,
   MAX_ASK_QUESTION_CHARS,
   MAX_TODO_ITEMS,
+  PANELS_TOOL_NAME,
   TODO_PRIORITIES,
   TODO_STATUSES,
   TODO_TOOL_NAME,
@@ -24,6 +25,8 @@ import {
   type AskAnswers,
   type AskOption,
   type AskQuestion,
+  type PanelSnapshot,
+  type PanelSnapshotTab,
   type TodoSnapshot,
   type TodoStatus,
 } from '@pi/types';
@@ -82,6 +85,13 @@ export interface HostAgentToolDeps {
    * so the answer is resolved from the session (or the focused window).
    */
   resolveWorkspace?: (sessionId: string | undefined) => { id: string; path: string } | null;
+  /**
+   * Ask the window showing the conversation what its right column holds. The
+   * shell owns the panel store, so this is a round trip to the renderer; a
+   * missing resolver (tests, the web build) makes `panels_list` report the
+   * state as unavailable instead of failing the turn.
+   */
+  readPanelSnapshot?: (sessionId: string | undefined) => Promise<PanelSnapshot | null>;
 }
 
 /**
@@ -140,6 +150,40 @@ export function createHostAgentTools(deps: HostAgentToolDeps): AgentCustomTool[]
             },
             pluginDocs: config.pluginDocs,
           },
+        };
+      },
+    },
+    {
+      name: PANELS_TOOL_NAME,
+      label: PANELS_TOOL_NAME,
+      readOnly: true,
+      description:
+        "List what is open in the app's right column for this conversation: each panel (plugin) and the tabs " +
+        'inside it, with the file path or URL each tab is showing and which tab is focused. ' +
+        "Open tabs are a strong signal of what the user is about to work on. Call this when they refer to " +
+        "something by position instead of by name — '这个文件', '当前页面', '右边那个', 'the one I have open' — " +
+        'before asking which one they mean or guessing from the file tree. Also check it before resolving a ' +
+        'NAMED file or page with files_search, ls or a guessed path: if the tab is open, the exact path/URL ' +
+        'is here and a filesystem search is wasted work. Useful before choosing whether to open a file ' +
+        'yourself (files_open) or act in the browser.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      execute: async (toolCallId) => {
+        const sessionId = sessionForToolCall(toolCallId);
+        const snapshot = await deps.readPanelSnapshot?.(sessionId);
+        if (!snapshot) {
+          return {
+            content: [
+              {
+                type: 'text' as const,
+                text: '右栏状态不可用：没有显示这个对话的窗口，或窗口没有响应。',
+              },
+            ],
+            details: { available: false, sessionId },
+          };
+        }
+        return {
+          content: [{ type: 'text' as const, text: formatPanelSnapshot(snapshot) }],
+          details: { available: true, sessionId, snapshot },
         };
       },
     },
@@ -245,6 +289,87 @@ function formatTodoResult(snapshot: TodoSnapshot, warnings: string[]): string {
   let text = `任务清单已更新：${todos.length} 项（${summary}）\n${lines.join('\n')}`;
   if (warnings.length > 0) text += `\n\n注意：${warnings.join('；')}`;
   return text;
+}
+
+// ── panels_list ─────────────────────────────────────────────────────────
+
+function paramString(params: Record<string, unknown> | undefined, key: string): string {
+  const value = params?.[key];
+  return typeof value === 'string' ? value : '';
+}
+
+/** The tab's human label: its own title, else the file/URL it holds. */
+function tabLabel(tab: PanelSnapshotTab): string {
+  const title = (tab.tabTitle ?? '').trim();
+  if (title) return title;
+  const file = paramString(tab.params, 'file');
+  if (file) return file.split(/[\\/]/).pop() || file;
+  const url = paramString(tab.params, 'url');
+  if (url) return url;
+  return tab.panelTitle;
+}
+
+/** Params the host uses internally; they mean nothing to a model. */
+const INTERNAL_PARAM_KEYS = new Set(['engineTabId']);
+
+/** The actionable target — the path/URL the tab is showing. */
+function tabDetail(tab: PanelSnapshotTab): string {
+  const file = paramString(tab.params, 'file');
+  if (file) return file;
+  const url = paramString(tab.params, 'url');
+  if (url) return url;
+  if (!tab.params) return '';
+  const visible = Object.fromEntries(
+    Object.entries(tab.params).filter(([key]) => !INTERNAL_PARAM_KEYS.has(key)),
+  );
+  if (Object.keys(visible).length === 0) return '';
+  try {
+    const json = JSON.stringify(visible);
+    if (!json || json === '{}') return '';
+    return json.length > 300 ? `${json.slice(0, 299)}…` : json;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The model-facing text: one block per panel, one line per tab, the focused
+ * tab marked. Paths are full so a later read/open needs no guessing.
+ */
+function formatPanelSnapshot(snapshot: PanelSnapshot): string {
+  const away = snapshot.onScreen
+    ? ''
+    : '\n（这个对话目前不在屏幕上；下面是它离开时右栏保留的标签。）';
+
+  if (snapshot.tabs.length === 0) {
+    return (
+      (snapshot.columnOpen ? '右栏没有打开任何面板。' : '右栏已收起，没有打开任何面板。') + away
+    );
+  }
+
+  const groups = new Map<string, PanelSnapshotTab[]>();
+  for (const tab of snapshot.tabs) {
+    const list = groups.get(tab.panelId);
+    if (list) list.push(tab);
+    else groups.set(tab.panelId, [tab]);
+  }
+
+  const lines = [`右栏打开了 ${groups.size} 个面板 / ${snapshot.tabs.length} 个标签：`];
+  for (const [panelId, tabs] of groups) {
+    const first = tabs[0]!;
+    const plugin = first.pluginId ? `（${first.pluginId}）` : '';
+    lines.push(`- ${first.panelTitle || panelId}${plugin}`);
+    for (const tab of tabs) {
+      const label = tabLabel(tab);
+      const detail = tabDetail(tab);
+      const detailText = detail && detail !== label ? ` — ${detail}` : '';
+      lines.push(`  ${tab.focused ? '[当前] ' : ''}${label}${detailText}`);
+    }
+  }
+  if (!snapshot.columnOpen && snapshot.onScreen) {
+    lines.push('（右栏当前是收起的；标签仍然算打开。）');
+  }
+  return lines.join('\n') + away;
 }
 
 // ── asktool ────────────────────────────────────────────────────────────
