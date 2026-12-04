@@ -28,6 +28,7 @@ export {
 } from './lib/window-context';
 export { useToastStore, toast } from './stores/toast-store';
 export { Toaster } from './components/common/toaster';
+export { updateApi } from './lib/update-client';
 export {
   activateSession,
   openNewWindow,

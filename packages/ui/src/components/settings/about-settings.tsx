@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   Boxes,
@@ -10,8 +10,8 @@ import {
   Power,
   RotateCw,
 } from 'lucide-react';
-import type { UpdateAsset, UpdateDownloadState } from '@pi/types';
-import { useI18n } from '@/i18n';
+import type { UpdateAsset, UpdateDownloadState, UpdateMode } from '@pi/types';
+import { useI18n, type MessageKey } from '@/i18n';
 import { formatBytes } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { hasUpdateApi, updateApi, updatePlatform } from '@/lib/update-client';
@@ -27,6 +27,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { Segmented } from './segmented-control';
 
 const REPO_URL = 'https://github.com/PiWorkAgent/PiWork';
 const RELEASES_URL = `${REPO_URL}/releases`;
@@ -42,6 +43,17 @@ const IDLE_DOWNLOAD: UpdateDownloadState = {
 
 type ElectronShellBridge = {
   shell?: { openExternal?: (url: string) => Promise<void> };
+};
+
+/** 更新方式 choices. The launch check reads the same value in main. */
+const MODE_OPTIONS: { value: UpdateMode; label: MessageKey }[] = [
+  { value: 'auto', label: '自动更新' },
+  { value: 'manual', label: '手动检查' },
+];
+
+const MODE_HINTS: Record<UpdateMode, MessageKey> = {
+  auto: '启动时自动检查，有更新时打开本页并自动下载。',
+  manual: '启动时不检查更新，只在你点击「检查更新」时检查。',
 };
 
 /** Open a web link in the OS browser; the web build falls back to a tab. */
@@ -70,11 +82,11 @@ function LinkButton({ url, children }: { url: string; children: ReactNode }) {
 /**
  * 关于 — what this build is, and how it gets replaced by a newer one.
  *
- * The update is deliberately manual: the app is unsigned and has no updater
- * feed, so "检查更新" downloads the installer for this platform next to the
- * user's other downloads. Installing then quits the app first — the installer
- * cannot replace files the running app holds open, and a running process would
- * keep executing the old code even after the bundle was replaced.
+ * 更新方式 decides what happens at launch: 自动更新 checks in the background,
+ * brings this page up when a release exists and downloads it here; 手动检查
+ * does nothing until the button is clicked. This page is the ONLY update
+ * surface. Installing always starts from a click — the app is unsigned, so
+ * replacing the running bundle is never silent.
  *
  * The check auto-runs when the page opens (react-query caches it for a
  * minute), but the download and its progress live in main: closing the dialog
@@ -83,6 +95,7 @@ function LinkButton({ url, children }: { url: string; children: ReactNode }) {
  */
 export function AboutSettingsPage() {
   const { t } = useI18n();
+  const queryClient = useQueryClient();
   const platform = updatePlatform();
   const [download, setDownload] = useState<UpdateDownloadState>(IDLE_DOWNLOAD);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -95,6 +108,25 @@ export function AboutSettingsPage() {
     staleTime: Infinity,
     enabled: hasUpdateApi(),
   });
+
+  const prefsQuery = useQuery({
+    queryKey: ['update-prefs'],
+    queryFn: () => updateApi.prefs(),
+    staleTime: Infinity,
+    enabled: hasUpdateApi(),
+  });
+
+  const mode = prefsQuery.data?.mode ?? 'auto';
+  const changeMode = (next: UpdateMode) => {
+    if (next === mode) return;
+    // Optimistic: the control must move on the click, not after the round
+    // trip. The answer re-applies the authoritative value.
+    queryClient.setQueryData(['update-prefs'], { mode: next });
+    void updateApi
+      .setMode(next)
+      .then((prefs) => queryClient.setQueryData(['update-prefs'], prefs))
+      .catch(() => undefined);
+  };
 
   const checkQuery = useQuery({
     queryKey: ['update-check'],
@@ -195,6 +227,25 @@ export function AboutSettingsPage() {
       </div>
 
       <div className="divide-y border-t">
+        <div className="py-4">
+          <div className="flex items-start justify-between gap-6">
+            <div className="min-w-0">
+              <div className="text-sm font-medium">{t('更新方式')}</div>
+              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                {t(MODE_HINTS[mode])}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <Segmented
+                options={MODE_OPTIONS}
+                value={mode}
+                onChange={changeMode}
+                ariaLabel={t('更新方式')}
+              />
+            </div>
+          </div>
+        </div>
+
         <div className="py-4">
           <div className="flex items-start justify-between gap-6">
             <div className="min-w-0">
@@ -368,7 +419,9 @@ export function AboutSettingsPage() {
               )}
 
               {actionError && (
-                <p className="mt-2 text-[0.6875rem] leading-relaxed text-destructive">{actionError}</p>
+                <p className="mt-2 text-[0.6875rem] leading-relaxed text-destructive">
+                  {actionError}
+                </p>
               )}
 
               {result.notes && (
@@ -416,7 +469,8 @@ export function AboutSettingsPage() {
             <AlertDialogAction
               onClick={() => {
                 setConfirmingInstall(false);
-                if (downloadedForAsset?.filePath) void installDownloaded(downloadedForAsset.filePath);
+                if (downloadedForAsset?.filePath)
+                  void installDownloaded(downloadedForAsset.filePath);
               }}
             >
               {t('退出并安装')}

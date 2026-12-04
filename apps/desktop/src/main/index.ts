@@ -26,7 +26,7 @@ import { ToolSettingsService, registerToolSettingsIpc } from '@main/preferences/
 import { PluginMessageSettingsService } from '@main/preferences/plugin-messages';
 import { StorageService, registerStorageIpc, applyStorageSettings } from '@main/storage';
 import { ProxyService, registerProxyIpc } from '@main/network';
-import { UpdateService, registerUpdateIpc } from '@main/updater';
+import { UpdateManager, UpdatePrefsService, UpdateService, registerUpdateIpc } from '@main/updater';
 import { VoiceSettingsService } from '@main/voice/settings';
 import { resolveVoiceProvider } from '@main/voice/registry';
 import { registerVoiceIpc, warmLocalTts } from '@main/voice/ipc';
@@ -194,9 +194,21 @@ if (!gotLock) {
     await proxyService.install();
     registerProxyIpc(proxyService);
 
-    // 设置 → 关于 → 检查更新. Created after the proxy so its fetch already
-    // honours the saved proxy choice; it has no startup work of its own.
-    registerUpdateIpc(new UpdateService());
+    // 设置 → 关于 → 检查更新 / 更新方式. Created after the proxy so every fetch
+    // already honours the saved proxy choice. The launch check is scheduled
+    // here rather than awaited: it runs in the background, and a found release
+    // opens 关于 in the focused window, which is where updates live.
+    const updateManager = new UpdateManager({
+      service: new UpdateService(),
+      prefs: new UpdatePrefsService(join(app.getPath('userData'), 'update-settings.json')),
+      notify: (channel, payload) => windows.broadcast(channel, payload),
+      openAbout: () => windows.sendToFocused('pi:update:open', null),
+      // A packaged app updates itself; a dev run still checks (so the flow can
+      // be seen) but must not pull a release installer on every restart.
+      allowAutoDownload: app.isPackaged || process.env.PI_UPDATE_AUTO_DOWNLOAD === '1',
+    });
+    registerUpdateIpc(updateManager);
+    updateManager.scheduleStartupCheck();
 
     const settingsManager = SettingsManager.create(app.getPath('home'));
 

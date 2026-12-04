@@ -891,6 +891,13 @@ export const EN_MESSAGES = {
   报告问题: 'Report a bug',
   功能建议: 'Suggest a feature',
   软件更新: 'Software update',
+  更新方式: 'Update method',
+  自动更新: 'Automatic',
+  手动检查: 'Manual',
+  '启动时自动检查，有更新时打开本页并自动下载。':
+    'Check at launch; when a release exists, open this page and download it automatically.',
+  '启动时不检查更新，只在你点击「检查更新」时检查。':
+    'Do not check at launch — only when you click Check for updates.',
   '正在检查更新…': 'Checking for updates…',
   '检查更新失败：{message}': 'Could not check for updates: {message}',
   '发现新版本 {version}。': 'Version {version} is available.',

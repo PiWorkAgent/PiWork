@@ -21,6 +21,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { Segmented } from './segmented-control';
 
 const THEME_OPTIONS: { value: ThemeMode; label: MessageKey }[] = [
   { value: 'light', label: '浅色' },
@@ -46,43 +47,7 @@ const FONT_SCALE_OPTIONS: { value: number; label: MessageKey }[] = [
   { value: 1.3, label: '特大' },
 ];
 
-/** Segmented control(s) — the theme and font-size rows both use one. */
-function Segmented<T extends string | number>({
-  options,
-  value,
-  onChange,
-  ariaLabel,
-}: {
-  options: { value: T; label: MessageKey }[];
-  value: T;
-  onChange: (value: T) => void;
-  ariaLabel: string;
-}) {
-  const { t } = useI18n();
-  return (
-    <div className="flex rounded-md border p-0.5">
-      {options.map((opt) => (
-        <button
-          key={opt.value}
-          type="button"
-          aria-pressed={value === opt.value}
-          aria-label={ariaLabel}
-          onClick={() => onChange(opt.value)}
-          className={cn(
-            'rounded px-2.5 py-1 text-xs transition-colors',
-            'focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring',
-            value === opt.value
-              ? 'bg-accent font-medium text-accent-foreground'
-              : 'text-muted-foreground hover:text-foreground',
-          )}
-        >
-          {t(opt.label)}
-        </button>
-      ))}
-    </div>
-  );
-}
-
+/** One settings line: label and hint on the left, the control on the right. */
 function Row({
   label,
   hint,
@@ -288,7 +253,9 @@ function ProxyRow() {
                   autoComplete="off"
                   className="h-8 w-[280px] font-mono text-xs"
                 />
-                {busy && <span className="text-[0.6875rem] text-muted-foreground">{t('保存中…')}</span>}
+                {busy && (
+                  <span className="text-[0.6875rem] text-muted-foreground">{t('保存中…')}</span>
+                )}
               </div>
               <p className="mt-1.5 text-[0.6875rem] text-muted-foreground/70">
                 {t('填好后按回车或点别处保存；也可以写 socks5://主机:端口。')}

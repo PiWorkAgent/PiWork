@@ -1,6 +1,6 @@
 import { app, ipcMain } from 'electron';
 import type { UpdateAsset } from '@pi/types';
-import type { UpdateService } from './service';
+import type { UpdateManager } from './manager';
 
 function sanitizeAsset(raw: unknown): UpdateAsset | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -15,29 +15,41 @@ function sanitizeAsset(raw: unknown): UpdateAsset | null {
 }
 
 /**
- * 设置 → 关于. Only the window that asked for the download receives its
- * progress — with two windows open, the other one's dialog must not start
- * moving a progress bar it never requested.
+ * 设置 → 关于 — the only place the update UI lives.
+ *
+ * Download progress is broadcast by the manager rather than replied to the
+ * calling window: a launch download has no requester, and a download started
+ * in one window must show in 关于 of every window, not just the one that
+ * clicked. `pi:update:open` is sent to one window — the one the user is
+ * looking at — and only carries the instruction to show 关于.
  */
-export function registerUpdateIpc(service: UpdateService): void {
-  ipcMain.handle('pi:update:check', () => service.check());
+export function registerUpdateIpc(manager: UpdateManager): void {
+  ipcMain.handle('pi:update:check', () => manager.check());
 
-  ipcMain.handle('pi:update:state', () => service.snapshot());
+  ipcMain.handle('pi:update:state', () => manager.downloadState());
 
-  ipcMain.handle('pi:update:download', (event, payload: unknown) => {
+  /**
+   * A renderer that mounted after the launch "show 关于" push went out asks
+   * once for the request; true means open the page.
+   */
+  ipcMain.handle('pi:update:consume-open', () => manager.consumeOpenRequest());
+
+  ipcMain.handle('pi:update:get-prefs', () => manager.getPrefs());
+
+  ipcMain.handle('pi:update:set-prefs', (_event, patch: unknown) => manager.setPrefs(patch));
+
+  ipcMain.handle('pi:update:download', (_event, payload: unknown) => {
     const asset = sanitizeAsset(payload);
     if (!asset) return { ok: false, filePath: null, error: '下载地址无效。' };
-    return service.download(asset, (state) => {
-      if (!event.sender.isDestroyed()) event.sender.send('pi:update:progress', state);
-    });
+    return manager.download(asset);
   });
 
   ipcMain.handle('pi:update:cancel', () => {
-    service.cancel();
+    manager.cancel();
   });
 
   ipcMain.handle('pi:update:install', async (_event, filePath: unknown) => {
-    const result = await service.openInstaller(filePath);
+    const result = await manager.openInstaller(filePath);
     if (result.ok && result.willQuit) {
       // The answer reaches the renderer first, then the app goes away so the
       // installer can replace it — a short delay, not `will-quit` hooks, so
@@ -48,5 +60,5 @@ export function registerUpdateIpc(service: UpdateService): void {
     return result;
   });
 
-  ipcMain.handle('pi:update:reveal', (_event, filePath: unknown) => service.reveal(filePath));
+  ipcMain.handle('pi:update:reveal', (_event, filePath: unknown) => manager.reveal(filePath));
 }

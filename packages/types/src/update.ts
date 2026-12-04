@@ -2,9 +2,9 @@
  * Desktop update check: GitHub releases → the installer for this platform.
  *
  * Checking is a plain fetch against the public releases API (no electron-updater
- * feed, no signing key); the update itself is a manual install the user starts
- * by opening the downloaded package. The shape below is what main returns to
- * the renderer's 设置 → 关于 page.
+ * feed, no signing key). A launch check can download the installer in the
+ * background, but installing still starts from a click: the app is unsigned,
+ * and replacing a running bundle is not something to do silently.
  */
 
 export interface UpdateAsset {
@@ -61,4 +61,20 @@ export interface UpdateInstallResult {
    * (darwin/win32). Linux hands the file to the desktop instead.
    */
   willQuit: boolean;
+}
+
+/**
+ * How the app checks for updates (设置 → 关于 → 更新方式).
+ *
+ * A check never installs on its own, whatever the mode: installing quits the
+ * app and can interrupt a running turn, so it always starts from a click.
+ */
+export type UpdateMode =
+  /** Check at launch; when a release exists, open 关于 and download it there. */
+  | 'auto'
+  /** Never check on its own — 关于's 检查更新 button is the only trigger. */
+  | 'manual';
+
+export interface UpdatePrefs {
+  mode: UpdateMode;
 }

@@ -12,6 +12,8 @@ import type {
   UpdateDownloadResult,
   UpdateDownloadState,
   UpdateInstallResult,
+  UpdateMode,
+  UpdatePrefs,
 } from '@pi/types';
 import { electronApi, invokeWhenReady, type ElectronBridge } from '@/lib/electron-ipc';
 import { hasDesktopWindowApi } from '@/lib/window-identity';
@@ -37,15 +39,40 @@ function invoke(channel: string, arg?: unknown): Promise<unknown> {
   return invokeWhenReady(api, channel, arg);
 }
 
+/** Subscribe to a main-process push; returns the unsubscribe function. */
+function subscribe<T>(channel: string, callback: (payload: T) => void): () => void {
+  const api = electronApi() as
+    | (ElectronBridge & {
+        removeListener?: (channel: string, cb: (...args: unknown[]) => void) => void;
+      })
+    | undefined;
+  if (!api) return () => {};
+  const handler = (...args: unknown[]) => {
+    const payload = args[0];
+    if (payload && typeof payload === 'object') callback(payload as T);
+  };
+  api.on(channel, handler);
+  return () => api.removeListener?.(channel, handler);
+}
+
 export const updateApi = {
   /** The running app's version — shown before any check has been made. */
   version: (): Promise<string> => invoke('pi:app:getVersion') as Promise<string>,
 
   check: (): Promise<UpdateCheckResult> => invoke('pi:update:check') as Promise<UpdateCheckResult>,
 
+  /** 更新方式 (自动 / 手动), stored in main. */
+  prefs: (): Promise<UpdatePrefs> => invoke('pi:update:get-prefs') as Promise<UpdatePrefs>,
+
+  setMode: (mode: UpdateMode): Promise<UpdatePrefs> =>
+    invoke('pi:update:set-prefs', { mode }) as Promise<UpdatePrefs>,
+
   /** A download started from an earlier dialog may still be running. */
   state: (): Promise<UpdateDownloadState> =>
     invoke('pi:update:state') as Promise<UpdateDownloadState>,
+
+  /** True when a launch check asked for 关于 before this window was listening. */
+  consumeOpen: (): Promise<boolean> => invoke('pi:update:consume-open') as Promise<boolean>,
 
   download: (asset: UpdateAsset): Promise<UpdateDownloadResult> =>
     invoke('pi:update:download', asset) as Promise<UpdateDownloadResult>,
@@ -62,19 +89,20 @@ export const updateApi = {
   reveal: (filePath: string): Promise<{ ok: boolean; error: string | null }> =>
     invoke('pi:update:reveal', filePath) as Promise<{ ok: boolean; error: string | null }>,
 
-  /** Subscribe to download progress; returns the unsubscribe function. */
-  onProgress: (callback: (state: UpdateDownloadState) => void): (() => void) => {
+  /** A check found a release: open 设置 → 关于. */
+  onOpen: (callback: () => void): (() => void) => {
     const api = electronApi() as
       | (ElectronBridge & {
           removeListener?: (channel: string, cb: (...args: unknown[]) => void) => void;
         })
       | undefined;
     if (!api) return () => {};
-    const handler = (...args: unknown[]) => {
-      const state = args[0];
-      if (state && typeof state === 'object') callback(state as UpdateDownloadState);
-    };
-    api.on('pi:update:progress', handler);
-    return () => api.removeListener?.('pi:update:progress', handler);
+    const handler = () => callback();
+    api.on('pi:update:open', handler);
+    return () => api.removeListener?.('pi:update:open', handler);
   },
+
+  /** Subscribe to download progress; returns the unsubscribe function. */
+  onProgress: (callback: (state: UpdateDownloadState) => void): (() => void) =>
+    subscribe('pi:update:progress', callback),
 };

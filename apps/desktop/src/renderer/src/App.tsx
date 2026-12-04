@@ -24,6 +24,7 @@ import {
   initPluginVoiceBridge,
   getPluginBridge,
   toast,
+  updateApi,
   useI18n,
   TOOLTIP_DISMISS_EVENT,
 } from '@pi/ui';
@@ -144,6 +145,32 @@ function AppContent() {
         if (count > 0) toast(t('有 {count} 个插件可更新,在插件中心更新', { count }));
       });
   }, [pluginsLoaded, t]);
+
+  // ── App updates: a found release opens 设置 → 关于 ──
+  // Updates live in one place only. Main runs the launch check and asks for
+  // the page; 关于 shows the version and (in 自动更新 mode) the download it
+  // started. No banner, no second surface to keep in sync.
+  useEffect(() => {
+    const openAbout = () => {
+      const ui = useUIStore.getState();
+      ui.setSettingsSection('about');
+      ui.setSettingsOpen(true);
+    };
+    // The push covers the normal case; the consume call covers a launch check
+    // that finished before this renderer subscribed. Consuming from the push
+    // path as well keeps a later reload from reopening a page the user closed.
+    const offOpen = updateApi.onOpen(() => {
+      void updateApi.consumeOpen().catch(() => undefined);
+      openAbout();
+    });
+    void updateApi
+      .consumeOpen()
+      .then((pending) => {
+        if (pending) openAbout();
+      })
+      .catch(() => undefined);
+    return offOpen;
+  }, []);
 
   // ── Tell main which workspace is on screen ──
   // Which workspace is active is a view fact that only the renderer holds, and
