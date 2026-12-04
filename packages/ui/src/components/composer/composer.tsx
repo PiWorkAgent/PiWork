@@ -398,13 +398,29 @@ export function Composer() {
       }
     };
 
+    // A canceled drag (Esc, or the pointer left the window) delivers no
+    // dragleave in Chromium, so the hint would otherwise stick. The next mouse
+    // move or Escape clears it; neither fires while a drag is still in flight.
+    const onWindowMouseMove = () => {
+      if (useComposerStore.getState().isDragging) setIsDragging(false);
+    };
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsDragging(false);
+    };
+
     window.addEventListener('dragover', onWindowDragOver);
     window.addEventListener('dragleave', onWindowDragLeave);
+    window.addEventListener('dragend', onWindowDragLeave);
     window.addEventListener('drop', onWindowDrop);
+    window.addEventListener('mousemove', onWindowMouseMove);
+    window.addEventListener('keydown', onWindowKeyDown);
     return () => {
       window.removeEventListener('dragover', onWindowDragOver);
       window.removeEventListener('dragleave', onWindowDragLeave);
+      window.removeEventListener('dragend', onWindowDragLeave);
       window.removeEventListener('drop', onWindowDrop);
+      window.removeEventListener('mousemove', onWindowMouseMove);
+      window.removeEventListener('keydown', onWindowKeyDown);
     };
   }, [handleFilesSelected, setIsDragging]);
 
