@@ -5,18 +5,25 @@ import { uniquePath } from './import-files.js';
 import { isWithin } from './path-utils.js';
 
 /**
- * Copy a composer attachment into the window's workspace so it has a real
- * path: the right panel can preview it, a reload can find it again, and the
- * model can open it instead of searching the disk by file name.
+ * Give a composer attachment a path the agent can read.
  *
- * Files from outside the workspace land in `<workspace>/.piwork/attachments/`;
- * a file already inside the workspace is referenced where it is. Every
- * destination is derived from the workspace root (never supplied by the
+ * A file that already has an OS path is referenced where it is: copying it
+ * into the workspace made an unexpected duplicate of a file the user already
+ * had, and the agent can open the original path directly. Inside the
+ * workspace the promise records a relative path (portable if the project
+ * moves); outside it, the absolute path is the reference.
+ *
+ * Only bytes without a path — the web build, a file dragged out of a browser,
+ * anything generated in memory — are written to `<workspace>/.piwork/
+ * attachments/`: a pathless attachment has nothing for `read` to open, so it
+ * has to land on disk somewhere.
+ *
+ * Every destination is derived from the workspace root (never supplied by the
  * renderer), names are sanitized to a basename, and collisions become
  * `name (1).ext` — the same rules as `importFilesIntoWorkspace`.
  */
 
-/** Where attachments live, relative to the workspace root. */
+/** Where pathless attachment bytes live, relative to the workspace root. */
 export const ATTACHMENTS_DIR = '.piwork/attachments';
 
 /** Win32 device names are reserved even with an extension (`CON.txt`). */
@@ -55,7 +62,7 @@ function relativePathOf(root: string, target: string): string {
   return relative(root, target).split(sep).join('/');
 }
 
-export async function saveAttachmentIntoWorkspace(
+export async function resolveAttachmentPath(
   workspaceRoot: string,
   input: unknown,
 ): Promise<SavedAttachment> {
@@ -71,41 +78,35 @@ export async function saveAttachmentIntoWorkspace(
   }
   const { sourcePath, dataBase64, name } = input as SaveAttachmentInput;
 
-  // Already inside the workspace: reference it in place instead of making a
-  // duplicate. A file the user picked from the attachment folder gets the
-  // same treatment, so re-attaching never grows the folder.
-  if (typeof sourcePath === 'string' && sourcePath && isAbsolute(sourcePath)) {
-    const resolvedSource = resolve(sourcePath);
-    if (isWithin(resolvedSource, root) && existsSync(resolvedSource) && statSync(resolvedSource).isFile()) {
-      return {
-        path: resolvedSource,
-        relativePath: relativePathOf(root, resolvedSource),
-        name: basename(resolvedSource),
-      };
+  // A real file on disk is referenced, never copied.
+  if (typeof sourcePath === 'string' && sourcePath) {
+    if (!isAbsolute(sourcePath)) throw new Error('Attachment source must be an absolute path');
+    const source = resolve(sourcePath);
+    if (!existsSync(source) || !statSync(source).isFile()) {
+      throw new Error(`Attachment source is not a file: ${source}`);
     }
+    return {
+      path: source,
+      relativePath: isWithin(source, root) ? relativePathOf(root, source) : source,
+      name: basename(source),
+    };
   }
 
+  if (typeof dataBase64 !== 'string' || !dataBase64) {
+    throw new Error('Attachment has no file source');
+  }
+
+  // Pathless bytes: the only case that needs a file of its own.
   const dir = join(root, ATTACHMENTS_DIR);
   await fsp.mkdir(dir, { recursive: true });
 
   const destination = uniquePath(dir, safeName(name), false);
 
   try {
-    if (typeof sourcePath === 'string' && sourcePath) {
-      if (!isAbsolute(sourcePath)) throw new Error('Attachment source must be an absolute path');
-      const source = resolve(sourcePath);
-      if (!existsSync(source) || !statSync(source).isFile()) {
-        throw new Error(`Attachment source is not a file: ${source}`);
-      }
-      await fsp.copyFile(source, destination);
-    } else if (typeof dataBase64 === 'string' && dataBase64) {
-      await fsp.writeFile(destination, Buffer.from(dataBase64, 'base64'));
-    } else {
-      throw new Error('Attachment has no file source');
-    }
+    await fsp.writeFile(destination, Buffer.from(dataBase64, 'base64'));
   } catch (err) {
     // A half-written destination must not look like a stored attachment.
-    await fsp.rm(destination, { force: true }).catch(() => {});
+    await fsp.rm(destination, { force: true }).catch(() => undefined);
     throw err;
   }
 

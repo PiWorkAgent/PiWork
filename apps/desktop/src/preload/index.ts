@@ -112,10 +112,11 @@ export interface ElectronAPI {
     /** Copy OS-dropped paths into this window's workspace root. */
     importFiles: (sources: string[]) => Promise<ImportFilesResult>;
     /**
-     * Copy a composer attachment into the workspace
-     * (`.piwork/attachments/`), returning the path the chat and the model use.
+     * Give a composer attachment the path the chat and the model use. A file
+     * with an OS path is referenced where it is; only pathless bytes are
+     * written into the workspace (`.piwork/attachments/`).
      */
-    saveAttachment: (input: SaveAttachmentInput) => Promise<SavedAttachment>;
+    resolveAttachment: (input: SaveAttachmentInput) => Promise<SavedAttachment>;
   };
 
   // ── Shell ──
@@ -271,7 +272,7 @@ const electronAPI: ElectronAPI = {
     rename: (oldPath, newPath) => ipcRenderer.invoke('pi:fs:rename', oldPath, newPath),
     pathForFile: (file) => webUtils.getPathForFile(file),
     importFiles: (sources) => ipcRenderer.invoke('pi:fs:importFiles', sources),
-    saveAttachment: (input) => ipcRenderer.invoke('pi:fs:saveAttachment', input),
+    resolveAttachment: (input) => ipcRenderer.invoke('pi:fs:resolveAttachment', input),
   },
 
   shell: {

@@ -14,28 +14,31 @@ export interface Attachment {
   /** base64 encoded raw data (without data: URL prefix), populated after FileReader reads the file */
   data?: string;
   /**
-   * Absolute OS path at attach time (desktop only). Used to copy the file into
-   * the workspace when the message is sent.
+   * Absolute OS path at attach time (desktop only). The send references the
+   * file here instead of copying it into the workspace.
    */
   sourcePath?: string;
   createdAt: string;
 }
 
-/** Input for copying a composer attachment into the workspace. */
+/** Input for giving a composer attachment the path the agent reads. */
 export interface SaveAttachmentInput {
   /** OS path of the picked/dropped file. */
   sourcePath?: string;
-  /** Fallback bytes when there is no OS path (web build, generated files). */
+  /** Fallback bytes when there is no OS path (web build, virtual files). */
   dataBase64?: string;
   /** The original file name; the host sanitizes it and de-duplicates collisions. */
   name: string;
 }
 
-/** Where an attachment was stored, and the path the model should use. */
+/** Where an attachment was resolved to, and the path the model should use. */
 export interface SavedAttachment {
   /** Absolute path on disk. */
   path: string;
-  /** Path relative to the workspace root, with forward slashes. */
+  /**
+   * Workspace-relative path with forward slashes when the file lives inside
+   * the workspace; the absolute path otherwise.
+   */
   relativePath: string;
   /** Final file name (may carry a ` (n)` suffix after de-duplication). */
   name: string;

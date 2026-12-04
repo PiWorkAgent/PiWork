@@ -13,7 +13,7 @@ import type { ImportFilesResult, SaveAttachmentInput, SavedAttachment } from '@p
 interface FsDropBridge {
   pathForFile?: (file: File) => string;
   importFiles?: (sources: string[]) => Promise<ImportFilesResult>;
-  saveAttachment?: (input: SaveAttachmentInput) => Promise<SavedAttachment>;
+  resolveAttachment?: (input: SaveAttachmentInput) => Promise<SavedAttachment>;
 }
 
 function fsBridge(): FsDropBridge | undefined {
@@ -76,17 +76,18 @@ export function pathForFile(file: File): string | undefined {
 }
 
 /**
- * Copy a composer attachment into the workspace so it has a previewable path.
- * Undefined on the web build, where there is nothing to preview locally.
+ * Give a composer attachment a path the chat and the model can use. Files
+ * with an OS path are referenced in place; pathless bytes (web build, virtual
+ * files) are the only ones the host writes to disk.
  */
-export function canSaveAttachment(): boolean {
-  return typeof fsBridge()?.saveAttachment === 'function';
+export function canResolveAttachment(): boolean {
+  return typeof fsBridge()?.resolveAttachment === 'function';
 }
 
-export async function saveAttachmentToWorkspace(input: SaveAttachmentInput): Promise<SavedAttachment> {
+export async function resolveAttachment(input: SaveAttachmentInput): Promise<SavedAttachment> {
   const fs = fsBridge();
-  if (!fs?.saveAttachment) throw new Error('Saving attachments requires the desktop app');
-  return fs.saveAttachment(input);
+  if (!fs?.resolveAttachment) throw new Error('Attaching files requires the desktop app');
+  return fs.resolveAttachment(input);
 }
 
 export interface OsFileDropHandlers {

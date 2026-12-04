@@ -28,7 +28,7 @@ import { useI18n, type MessageKey } from '@/i18n';
 import { useCommandStore, commandDescription, type RegisteredCommand } from '@/stores/command-store';
 import { toast } from '@/stores/toast-store';
 import { usePluginStore } from '@/stores/plugin-store';
-import { canSaveAttachment, isOsFileDrag, pathForFile, saveAttachmentToWorkspace } from '@/lib/os-drop';
+import { canResolveAttachment, isOsFileDrag, pathForFile, resolveAttachment } from '@/lib/os-drop';
 import type { Attachment, ContentBlock, Config, PluginMessageData, SavedAttachment, Skill } from '@pi/types';
 import { SKILL_REFERENCE_MARKER } from '@pi/types';
 
@@ -311,8 +311,8 @@ export function Composer() {
           size: file.size,
           mimeType: file.type || 'application/octet-stream',
           status: 'uploading',
-          // Persisted only long enough to copy the file when the message is
-          // sent (see sendMutation.onMutate).
+          // Persisted only long enough to reference the file when the
+          // message is sent (see sendMutation.onMutate).
           sourcePath: pathForFile(file),
           createdAt: new Date().toISOString(),
         });
@@ -532,9 +532,9 @@ export function Composer() {
 
   // Store last user message for potential retry
   const lastUserMessageRef = useRef<string>('');
-  // Attachment id → where the send copied it. Filled in onMutate, read by
-  // mutationFn to build the prompt and the optimistic blocks.
-  const savedAttachmentsRef = useRef(new Map<string, SavedAttachment>());
+  // Attachment id → the path the send resolved it to. Filled in onMutate,
+  // read by mutationFn to build the prompt and the optimistic blocks.
+  const resolvedAttachmentsRef = useRef(new Map<string, SavedAttachment>());
   // User messages the conversation held before each send, per conversation.
   // A failed send compares against it to tell "the turn reached the session"
   // from "it never left": only the latter gets its text handed back.
@@ -557,34 +557,36 @@ export function Composer() {
         (cached?.messages ?? []).filter((m) => m.role === 'user').length,
       );
 
-      // Give every file attachment a real path before it reaches the
-      // conversation: the card can then open the right panel, a reload can
-      // find it again, and the model can read it without searching the disk.
-      const saved = new Map<string, SavedAttachment>();
-      if (canSaveAttachment()) {
+      // Give every file attachment the path it should be referenced by: a
+      // file with an OS path stays where it is, and only pathless bytes get
+      // written into the workspace. The card can then preview it, a reload
+      // can find it again, and the model can read it without searching the
+      // disk by file name.
+      const resolved = new Map<string, SavedAttachment>();
+      if (canResolveAttachment()) {
         await Promise.all(
           attachments.map(async (att) => {
             if (att.type === 'image') return;
             try {
-              saved.set(
+              resolved.set(
                 att.id,
-                await saveAttachmentToWorkspace({
+                await resolveAttachment({
                   name: att.name,
                   ...(att.sourcePath ? { sourcePath: att.sourcePath } : {}),
                   ...(!att.sourcePath && att.data ? { dataBase64: att.data } : {}),
                 }),
               );
             } catch (err) {
-              // A failed copy never blocks the send; the message simply loses
-              // its preview path for this attachment.
-              console.warn(`[composer] failed to save attachment ${att.name}:`, err);
+              // A failed resolve never blocks the send; the message simply
+              // loses its preview path for this attachment.
+              console.warn(`[composer] failed to resolve attachment ${att.name}:`, err);
             }
           }),
         );
       }
       // Merge by attachment id, never replace: two conversations can be
       // sending at once, and each mutationFn must read its own entries.
-      for (const [id, info] of saved) savedAttachmentsRef.current.set(id, info);
+      for (const [id, info] of resolved) resolvedAttachmentsRef.current.set(id, info);
 
       // Build user message blocks from attachments for inline preview
       const userBlocks: ContentBlock[] = [];
@@ -612,7 +614,7 @@ export function Composer() {
             // finishes loading. This matches the reload path
             // (stripAttachmentSections) which creates file blocks purely
             // from the [Attached: ...] placeholder text.
-            const stored = saved.get(att.id);
+            const stored = resolved.get(att.id);
             userBlocks.push({
               id: `b-file-opt-${att.id}`,
               type: 'file',
@@ -689,7 +691,7 @@ export function Composer() {
 
         const fileSections: string[] = [];
         for (const att of nonImageAtts) {
-          const stored = savedAttachmentsRef.current.get(att.id);
+          const stored = resolvedAttachmentsRef.current.get(att.id);
           const name = stored?.name ?? att.name;
           // The path suffix is what lets the model open the attachment
           // directly. The session reader strips it for display (and uses it
@@ -1020,7 +1022,7 @@ export function Composer() {
     },
     onSettled: (_data, _error, variables) => {
       const { sessionId, attachments } = variables;
-      for (const att of attachments) savedAttachmentsRef.current.delete(att.id);
+      for (const att of attachments) resolvedAttachmentsRef.current.delete(att.id);
       if (sessionId) {
         useComposerStore.getState().setSessionPending(sessionId, false);
         abortControllersRef.current.delete(sessionId);
