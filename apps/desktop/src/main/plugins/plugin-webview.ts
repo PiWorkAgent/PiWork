@@ -542,7 +542,12 @@ export class PluginWebViews {
 
   private hideSlot(slotId: string): void {
     const view = this.views.get(slotId);
-    if (!view) return;
+    if (!view) {
+      // No panel view to remove, but the slot going away is still a signal
+      // that any engine whose host it was must not linger.
+      this.hideOrphanedEngines();
+      return;
+    }
     const win = this.opts.getWindow();
     if (win && this.attached.has(slotId)) {
       try {
@@ -561,11 +566,31 @@ export class PluginWebViews {
         this.opts.liveSlots.detach(id);
       }
     }
+    this.hideOrphanedEngines();
+  }
+
+  /**
+   * Hide engine views whose hosting panel is no longer attached.
+   *
+   * Normally the panel's own `hideSlot` detaches its tab's engines. This is
+   * the safety net for the states where that mapping is gone or was never
+   * made — e.g. the right column unmounts with a split/hibernated tab — which
+   * otherwise leaves a live engine rectangle painting over the chat.
+   */
+  private hideOrphanedEngines(): void {
+    for (const [tabKey, engineIds] of this.engineSlotsByTab) {
+      const panelSlot = this.panelSlotByTab.get(tabKey);
+      if (panelSlot && this.attached.has(panelSlot)) continue;
+      for (const engineId of engineIds) {
+        this.opts.liveSlots.detach(engineId);
+      }
+    }
   }
 
   /** Hide every panel view — the stale-overlay guard for renderer reloads. */
   hideAll(): void {
     for (const slotId of [...this.attached]) this.hideSlot(slotId);
+    this.hideOrphanedEngines();
   }
 
   /**

@@ -56,12 +56,20 @@ function extractTitleFromMessage(msg: any): string | undefined {
 
 // === Conversion: SessionInfo → our Session type ===
 function toSession(info: SessionInfo): Session {
+  // `(no messages)` is the SDK's sentinel for "no first *user* message". It is
+  // not a title: plugin/agent-injected triggers write custom_message entries,
+  // so a legitimate conversation can have assistant text and no user message.
+  // Fall back to the collected message text before giving up.
+  const firstText =
+    info.firstMessage && info.firstMessage !== '(no messages)'
+      ? info.firstMessage
+      : info.allMessagesText;
   return {
     id: info.path,
     workspaceId: info.cwd,
     title:
       info.name ||
-      (info.firstMessage ? titleFromText(info.firstMessage) : undefined) ||
+      (firstText ? titleFromText(firstText) : undefined) ||
       'Untitled',
     status: 'active',
     messageCount: info.messageCount,
@@ -1028,8 +1036,16 @@ export function createRealSessionService(): SessionService {
       // conversation opener; the list's title comes from the first user
       // message, and a conversation read here must agree with it.
       const firstUserEntry = messageEntries.find((entry) => (entry.message as { role?: string }).role === 'user');
+      // A plugin/agent-triggered conversation has no user entry; the visible
+      // opener is the first assistant text. Use it instead of "Untitled".
+      const firstAssistantEntry = messageEntries.find(
+        (entry) =>
+          (entry.message as { role?: string }).role === 'assistant' &&
+          extractTitleFromMessage(entry.message),
+      );
       const title = (typeof sessionName === 'string' && sessionName ? sessionName : undefined)
         || (firstUserEntry ? extractTitleFromMessage(firstUserEntry.message) : undefined)
+        || (firstAssistantEntry ? extractTitleFromMessage(firstAssistantEntry.message) : undefined)
         || 'Untitled';
 
       // Use header timestamp if available
