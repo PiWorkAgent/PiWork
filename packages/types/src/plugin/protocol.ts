@@ -265,6 +265,10 @@ export type CapabilityMethod =
   | 'dialog.saveFile'
   | 'panel.setStatus'
   | 'panel.open'
+  /** Change a host tab's title/params/identity (a page title, a new file). */
+  | 'panel.updateTab'
+  /** Surface an already-open host tab without opening or matching one. */
+  | 'panel.focusTab'
   /** Close one of this plugin's own panels (the counterpart of panel.open). */
   | 'panel.close'
   | 'filesystem.read'

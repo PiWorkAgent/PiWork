@@ -144,6 +144,39 @@ function isEmptyParams(params: Record<string, unknown> | undefined): boolean {
 }
 
 /**
+ * Merge one tab's open params.
+ *
+ * The tab's params are its RESTORE TOKEN — the url/file the tab must reopen on
+ * after a restart — and plugin backends also use them as live state. A fresh
+ * backend reports its state on mount, often before it has restored anything,
+ * and a wholesale replace let that first report erase the token. Merge is the
+ * safe default; `replaceParams` is the explicit "this tab is now empty/other"
+ * escape hatch. An empty update under merge is a no-op.
+ */
+function mergeTabParams(
+  current: Record<string, unknown> | undefined,
+  update: Record<string, unknown>,
+  replace: boolean | undefined,
+): Record<string, unknown> {
+  return replace ? { ...update } : { ...(current ?? {}), ...update };
+}
+
+/** A tab's stable logical identity (URL, absolute path), or '' when unset. */
+function normalizeTabIdentity(identity: unknown): string {
+  return typeof identity === 'string' ? identity.trim() : '';
+}
+
+/** JSON equality that never throws on exotic params. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  try {
+    return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * A closed tab will never come back under the same key, so its native view
  * (and renderer process) must be released — `detach` only hides, which is
  * right for a column collapse or a hibernated tab. Best-effort: the web build
@@ -180,6 +213,8 @@ export interface SessionPanelState {
   focused: string | null;
   params: Record<string, Record<string, unknown> | undefined>;
   titles?: Record<string, string>;
+  /** Stable per-tab identities (URL / path) travel with the conversation. */
+  identities?: Record<string, string>;
   /** The conversation's right-column editor groups, if it had a split. */
   splitGroups?: EditorGroup[];
 }
@@ -425,9 +460,11 @@ function reconcile(
       if (selected.length === 0 && !focused) continue;
       const params: SessionPanelState['params'] = {};
       const titles: Record<string, string> = {};
+      const identities: Record<string, string> = {};
       for (const key of selected) {
         params[key] = st.params?.[key];
         if (st.titles?.[key]) titles[key] = st.titles[key];
+        if (st.identities?.[key]) identities[key] = st.identities[key];
       }
       const groups = (st.splitGroups ?? [])
         .map((g) => {
@@ -444,6 +481,7 @@ function reconcile(
         focused,
         params,
         titles,
+        ...(Object.keys(identities).length > 0 ? { identities } : {}),
         ...(groups.length >= 2 ? { splitGroups: groups } : {}),
       };
     }
@@ -588,6 +626,7 @@ const panelStorage: StateStorage = {
             focusedId: s.focusedId,
             params: s.params,
             tabTitles: s.tabTitles,
+            tabIdentity: s.tabIdentity,
             currentSessionId: s.currentSessionId,
             sessionPanels: s.sessionPanels,
             sessionOrder: s.sessionOrder,
@@ -642,6 +681,7 @@ export const usePanelStore = create<PanelStoreState>()(
       runtime: {},
       params: {},
       tabTitles: {},
+      tabIdentity: {},
       activationNonces: {},
       pluginPanelsSynced: false,
 
@@ -709,16 +749,20 @@ export const usePanelStore = create<PanelStoreState>()(
           const runtime = { ...s.runtime };
           const params = { ...s.params };
           const tabTitles = { ...s.tabTitles };
+          const tabIdentity = { ...s.tabIdentity };
           const multi = entry?.multiInstance === true;
+          const wantedIdentity = normalizeTabIdentity(opts?.identity);
 
           // Pick the tab this open lands in.
           //
           // Singleton: the panel id IS the tab key, so a second open focuses
           // the existing tab.
           //
-          // Multi-instance: prefer a tab already showing the same params (the
-          // same file/page), then an unloaded tab of the same panel (the
-          // "open into the empty viewer tab" rule), else a new instance.
+          // Multi-instance: prefer a tab with the same STABLE IDENTITY (the
+          // same URL/file, even after a restart or a different engine id), then
+          // a tab showing the same params, then an unloaded tab of the same
+          // panel (the "open into the empty viewer tab" rule), else a new
+          // instance.
           const samePanel = selected.filter((key) => panelIdOfTab(key) === id);
           const groups = s.splitGroups[region];
           const hasSplit = groups.length >= 2;
@@ -744,15 +788,14 @@ export const usePanelStore = create<PanelStoreState>()(
           };
           let targetKey: string | null = null;
           if (multi) {
+            const sameIdentity = wantedIdentity
+              ? samePanel.find((key) => tabIdentity[key] === wantedIdentity)
+              : undefined;
             const wanted = opts?.params;
-            if (wanted) {
-              const same = samePanel.find((key) => {
-                try {
-                  return JSON.stringify(s.params[key] ?? null) === JSON.stringify(wanted);
-                } catch {
-                  return false;
-                }
-              });
+            if (sameIdentity) {
+              targetKey = sameIdentity;
+            } else if (wanted) {
+              const same = samePanel.find((key) => sameJson(s.params[key], wanted));
               targetKey = same ?? pickEmpty();
             } else {
               targetKey = pickEmpty();
@@ -765,7 +808,13 @@ export const usePanelStore = create<PanelStoreState>()(
           if (!targetKey) targetKey = id;
 
           const wasOpen = selected.includes(targetKey);
-          if (opts?.params) params[targetKey] = opts.params;
+          // The open carries restore state; merging keeps keys this caller
+          // did not mention (e.g. a plugin's engine handle) instead of
+          // replacing the whole token.
+          if (opts?.params) {
+            params[targetKey] = mergeTabParams(s.params[targetKey], opts.params, false);
+          }
+          if (wantedIdentity) tabIdentity[targetKey] = wantedIdentity;
 
           // In split mode, new tabs (and the empty tab reused by an open)
           // belong to the FOCUSED group. Opening a file never disturbs the
@@ -799,6 +848,7 @@ export const usePanelStore = create<PanelStoreState>()(
               runtime,
               params,
               tabTitles,
+              tabIdentity,
               openPanelIds,
               recency,
               splitGroups,
@@ -817,6 +867,7 @@ export const usePanelStore = create<PanelStoreState>()(
               runtime,
               params,
               tabTitles,
+              tabIdentity,
               splitGroups,
               activationNonces: { ...s.activationNonces, [id]: (s.activationNonces[id] ?? 0) + 1 },
               mountedIds: computeMounted(
@@ -839,6 +890,7 @@ export const usePanelStore = create<PanelStoreState>()(
             runtime,
             params,
             tabTitles,
+            tabIdentity,
             splitGroups,
             activationNonces: { ...s.activationNonces, [id]: (s.activationNonces[id] ?? 0) + 1 },
             mountedIds: computeMounted(s.panels, focusedId, openPanelIds, recency, splitGroups),
@@ -898,6 +950,8 @@ export const usePanelStore = create<PanelStoreState>()(
           delete params[key];
           const tabTitles = { ...s.tabTitles };
           delete tabTitles[key];
+          const tabIdentity = { ...s.tabIdentity };
+          delete tabIdentity[key];
           const runtime = { ...s.runtime };
           // Runtime (badge/pending) is panel-scoped; clear it only when the
           // last tab of that panel is gone.
@@ -915,6 +969,7 @@ export const usePanelStore = create<PanelStoreState>()(
             openPanelIds,
             params,
             tabTitles,
+            tabIdentity,
             runtime,
             splitGroups,
             mountedIds: computeMounted(s.panels, focusedId, openPanelIds, s.recency, splitGroups),
@@ -1159,34 +1214,64 @@ export const usePanelStore = create<PanelStoreState>()(
           };
         }),
 
-      /** A plugin changed a tab's params/title from inside its panel. */
+      /**
+       * A plugin changed a tab's params/title/identity from inside its panel.
+       *
+       * Params are the tab's RESTORE TOKEN: a fresh backend reports its live
+       * state on mount, often before it has restored anything. Replacing the
+       * whole token there erased the url/file the tab needs after a restart, so
+       * updates MERGE. A plugin that really means "this tab is empty now" says
+       * `replaceParams: true`. Titles follow the same rule: `null` clears,
+       * '' is "nothing to report yet" and must not wipe a restored label.
+       */
       updateTab: (key, update) =>
         set((s) => {
           if (!s.openPanelIds.left.includes(key) && !s.openPanelIds.right.includes(key)) return s;
+          const hasParams = update.params !== undefined;
+          const nextParams = hasParams
+            ? mergeTabParams(s.params[key], update.params!, update.replaceParams)
+            : undefined;
           // `panel.mounted` re-fires when params change; a backend that
           // publishes its tab state on mount would otherwise loop. Equal
           // values must keep the same store objects (and therefore the same
           // LiveSlot effect dependencies).
-          const sameParams =
-            update.params === undefined ||
-            JSON.stringify(s.params[key] ?? null) === JSON.stringify(update.params);
+          const sameParams = !hasParams || sameJson(s.params[key], nextParams);
+          // undefined = no change, null = clear, '' = no usable title yet.
           const nextTitle =
-            update.title === undefined
-              ? undefined
-              : update.title && update.title.trim()
+            update.title === null
+              ? null
+              : typeof update.title === 'string' && update.title.trim()
                 ? update.title
-                : '';
+                : undefined;
           const sameTitle =
-            nextTitle === undefined || (s.tabTitles[key] ?? '') === nextTitle;
-          if (sameParams && sameTitle) return s;
-          const params = sameParams ? s.params : { ...s.params, [key]: update.params };
-          let tabTitles = s.tabTitles;
-          if (!sameTitle && nextTitle !== undefined) {
-            tabTitles = { ...s.tabTitles };
+            nextTitle === undefined || (s.tabTitles[key] ?? '') === (nextTitle ?? '');
+          const hasIdentity = update.identity !== undefined;
+          const nextIdentity = hasIdentity ? normalizeTabIdentity(update.identity) : undefined;
+          const sameIdentity = !hasIdentity
+            ? true
+            : (s.tabIdentity[key] ?? '') === (nextIdentity ?? '');
+          if (sameParams && sameTitle && sameIdentity) return s;
+
+          const patch: Partial<PanelStoreState> = {};
+          if (!sameParams) {
+            const params = { ...s.params };
+            if (nextParams && Object.keys(nextParams).length > 0) params[key] = nextParams;
+            else delete params[key];
+            patch.params = params;
+          }
+          if (!sameTitle) {
+            const tabTitles = { ...s.tabTitles };
             if (nextTitle) tabTitles[key] = nextTitle;
             else delete tabTitles[key];
+            patch.tabTitles = tabTitles;
           }
-          return { params, tabTitles };
+          if (!sameIdentity) {
+            const tabIdentity = { ...s.tabIdentity };
+            if (nextIdentity) tabIdentity[key] = nextIdentity;
+            else delete tabIdentity[key];
+            patch.tabIdentity = tabIdentity;
+          }
+          return patch;
         }),
 
       /**
@@ -1220,6 +1305,7 @@ export const usePanelStore = create<PanelStoreState>()(
           const sessionPanels = { ...s.sessionPanels };
           const params = { ...s.params };
           const tabTitles = { ...s.tabTitles };
+          const tabIdentity = { ...s.tabIdentity };
           const splitGroups = { ...s.splitGroups };
 
           // ── Stash: the outgoing conversation takes its slice with it. ──
@@ -1227,6 +1313,7 @@ export const usePanelStore = create<PanelStoreState>()(
             const stashSelected: string[] = [];
             const stashParams: SessionPanelState['params'] = {};
             const stashTitles: Record<string, string> = {};
+            const stashIdentities: Record<string, string> = {};
             let stashFocused: string | null = null;
             for (const region of ['left', 'right'] as PanelRegion[]) {
               for (const key of s.openPanelIds[region]) {
@@ -1239,6 +1326,8 @@ export const usePanelStore = create<PanelStoreState>()(
                 delete params[key];
                 if (tabTitles[key]) stashTitles[key] = tabTitles[key];
                 delete tabTitles[key];
+                if (tabIdentity[key]) stashIdentities[key] = tabIdentity[key];
+                delete tabIdentity[key];
               }
               if (
                 s.focusedId[region] &&
@@ -1272,11 +1361,21 @@ export const usePanelStore = create<PanelStoreState>()(
             for (const k of Object.keys(mergedTitles)) {
               if (!stashSelected.includes(k)) delete mergedTitles[k];
             }
+            const mergedIdentities: Record<string, string> = {
+              ...(prevStash?.identities ?? {}),
+            };
+            for (const [k, v] of Object.entries(stashIdentities)) mergedIdentities[k] = v;
+            for (const k of Object.keys(mergedIdentities)) {
+              if (!stashSelected.includes(k)) delete mergedIdentities[k];
+            }
             sessionPanels[s.currentSessionId] = {
               selected: stashSelected,
               focused: stashFocused,
               params: mergedParams,
               titles: mergedTitles,
+              ...(Object.keys(mergedIdentities).length > 0
+                ? { identities: mergedIdentities }
+                : {}),
               splitGroups: stashedGroups,
             };
           }
@@ -1299,6 +1398,7 @@ export const usePanelStore = create<PanelStoreState>()(
               }
               if (incoming.params?.[key] !== undefined) params[key] = incoming.params[key];
               if (incoming.titles?.[key]) tabTitles[key] = incoming.titles[key];
+              if (incoming.identities?.[key]) tabIdentity[key] = incoming.identities[key];
             }
             const incomingFocused =
               incoming.focused && incoming.selected.includes(incoming.focused)
@@ -1378,6 +1478,7 @@ export const usePanelStore = create<PanelStoreState>()(
             focusedId,
             params,
             tabTitles,
+            tabIdentity,
             splitGroups,
             mountedIds: computeMounted(s.panels, focusedId, openPanelIds, s.recency, splitGroups),
           };
@@ -1405,7 +1506,7 @@ export const usePanelStore = create<PanelStoreState>()(
     }),
     {
       name: 'pi-panel-storage',
-      version: 14,
+      version: 15,
       // Installed-panel order → workspace key, open tabs → window key: see panelStorage.
       storage: createJSONStorage(() => panelStorage),
       partialize: (state) => ({
@@ -1413,6 +1514,7 @@ export const usePanelStore = create<PanelStoreState>()(
         openPanelIds: state.openPanelIds,
         params: state.params,
         tabTitles: state.tabTitles,
+        tabIdentity: state.tabIdentity,
         panelOrder: state.panelOrder,
         currentSessionId: state.currentSessionId,
         sessionPanels: state.sessionPanels,
@@ -1425,12 +1527,15 @@ export const usePanelStore = create<PanelStoreState>()(
         // v11 adds per-tab params/titles so a multi-instance tab reopens on
         // the same file/page after a restart. v12 adds a right-column split;
         // v13 generalises it to N panes; v14 turns panes into editor groups.
+        // v15 adds a stable per-tab identity (URL / path) and makes the
+        // persisted params a merge-protected restore token.
         const p = (persisted ?? {}) as {
           panelOrder?: Record<PanelRegion, string[]>;
           openPanelIds?: Record<PanelRegion, string[]>;
           focusedId?: Record<PanelRegion, string | null>;
           params?: Record<string, Record<string, unknown> | undefined>;
           tabTitles?: Record<string, string>;
+          tabIdentity?: Record<string, string>;
           currentSessionId?: string | null;
           sessionPanels?: Record<string, SessionPanelState>;
           sessionOrder?: string[];
@@ -1522,6 +1627,7 @@ export const usePanelStore = create<PanelStoreState>()(
           focusedId: p.focusedId ?? { left: null, right: null },
           params: p.params ?? {},
           tabTitles: p.tabTitles ?? {},
+          tabIdentity: p.tabIdentity ?? {},
           currentSessionId: p.currentSessionId ?? null,
           sessionPanels,
           sessionOrder: p.sessionOrder ?? [],
@@ -1603,10 +1709,21 @@ export interface PanelStoreState {
   /** Last-activation order for LRU bookkeeping (most recent first). */
   recency: string[];
   runtime: Record<string, PanelRuntimeState>;
-  /** Open params per TAB KEY (e.g. { file } for a viewer tab). */
+  /**
+   * Open params per TAB KEY (e.g. { file } for a viewer tab). Persisted: this
+   * is the tab's RESTORE TOKEN, so params must be enough to rebuild the tab
+   * after a restart. Plugins merge into it; `replaceParams` replaces it.
+   */
   params: Record<string, Record<string, unknown> | undefined>;
   /** Per-tab label overrides (viewer file name, browser page title). */
   tabTitles: Record<string, string>;
+  /**
+   * Stable logical identity per tab (a canonical URL, an absolute file path).
+   * Not what a tab SHOWS — what it IS. Used to focus the existing tab when the
+   * same document is opened again, including after a restart when transient
+   * handles (engine ids) have changed. Session-scoped like params.
+   */
+  tabIdentity: Record<string, string>;
   /**
    * Bumped every time a panel is explicitly activated. Panels stay mounted when
    * hidden, so "focus my input on mount" fires only once — a panel that wants
@@ -1628,7 +1745,13 @@ export interface PanelStoreState {
    *  the backend's `panel.open` so it learns the host tab key). */
   openPanel: (
     id: string,
-    opts?: { focus?: boolean; params?: Record<string, unknown>; instanceId?: string },
+    opts?: {
+      focus?: boolean;
+      params?: Record<string, unknown>;
+      instanceId?: string;
+      /** Stable document identity; a matching open tab is reused, not duplicated. */
+      identity?: string;
+    },
   ) => void;
   /** Close a tab (it leaves the strip; active falls to a neighbour). */
   closeTab: (region: PanelRegion, key: string) => void;
@@ -1655,10 +1778,18 @@ export interface PanelStoreState {
   setPanelOrder: (region: PanelRegion, ids: string[]) => void;
   /** Activate an open tab. */
   setFocused: (region: PanelRegion, key: string) => void;
-  /** A plugin changed a tab's params/title from inside its panel. */
+  /** A plugin changed a tab's params/title/identity from inside its panel. */
   updateTab: (
     key: string,
-    update: { title?: string | null; params?: Record<string, unknown> },
+    update: {
+      /** null clears the override; '' means "no title yet" and is ignored. */
+      title?: string | null;
+      /** Merge into the restore token unless `replaceParams` says otherwise. */
+      params?: Record<string, unknown>;
+      replaceParams?: boolean;
+      /** Stable document identity; null/'' clears it. */
+      identity?: string | null;
+    },
   ) => void;
   /**
    * Switch conversations: the session-scoped slice of the tab list detaches

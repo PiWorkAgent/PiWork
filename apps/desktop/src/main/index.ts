@@ -546,6 +546,11 @@ if (!gotLock) {
         ctx.pluginWebViews?.rewirePluginPorts(pluginId, (wc) => {
           pluginSystem.ensureUiPort(pluginId, wc);
         });
+        // The reused pages did not reload, so they will never re-announce
+        // their tabs. Replay each view's last mount/activation report onto the
+        // fresh backend — otherwise it knows no tab exists until the user
+        // switches one. The preload buffers these until the new port lands.
+        ctx.pluginWebViews?.replayPluginState(pluginId);
       }
     };
 

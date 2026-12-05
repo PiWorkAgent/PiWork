@@ -47,6 +47,15 @@ function liveContents(view: WebContentsView): WebContents | null {
   }
 }
 
+/** The part of a mount/activation report a plugin page needs to restore. */
+interface PanelLifecyclePayload {
+  panelId?: string;
+  tabId?: string;
+  params?: unknown;
+  sessionId?: string;
+  workspaceId?: string;
+}
+
 /**
  * Plugin web panels as native views.
  *
@@ -95,17 +104,13 @@ export class PluginWebViews {
    * broadcasts on change and on panel mount of the panels IT renders.
    */
   private lastTheme: Record<string, string> | null = null;
-  /** Last `panel.mounted` report per slot, replayed after a page reload. */
-  private readonly mounted = new Map<
-    string,
-    {
-      panelId?: string;
-      tabId?: string;
-      params?: unknown;
-      sessionId?: string;
-      workspaceId?: string;
-    }
-  >();
+  /**
+   * Last lifecycle report per slot. `panel.mounted` is replayed after a page
+   * reload; both are replayed when a plugin BACKEND restarts — its new process
+   * has no idea which tabs exist, and the pages themselves never find out.
+   */
+  private readonly mounted = new Map<string, PanelLifecyclePayload>();
+  private readonly activated = new Map<string, PanelLifecyclePayload>();
 
   constructor(
     private readonly opts: {
@@ -203,13 +208,51 @@ export class PluginWebViews {
     workspaceId?: string;
   }): { ok: boolean; error?: string } {
     const slotId = msg?.slotId || `${msg?.pluginId}:${msg?.panelId}`;
+    const payload = {
+      panelId: msg?.panelId,
+      tabId: msg?.tabId,
+      params: msg?.params,
+      sessionId: msg?.sessionId,
+      workspaceId: msg?.workspaceId,
+    };
+    // Recorded before the view lookup for the same reason as the mount report:
+    // on a brand-new tab the activation effect can run before the attach
+    // effect created the view. A later page load replays it, so the backend
+    // still learns which tab the user is looking at.
+    this.activated.set(slotId, payload);
     const view = this.views.get(slotId);
     const wc = view ? liveContents(view) : null;
-    if (!wc) {
-      return { ok: false, error: `no view for ${slotId}` };
-    }
-    wc.send('pi:plugin:panel-activated', msg);
+    if (!wc) return { ok: true };
+    wc.send('pi:plugin:panel-activated', payload);
     return { ok: true };
+  }
+
+  /**
+   * Teach a freshly (re)started plugin backend which tabs are already open.
+   *
+   * Panel pages survive a backend restart untouched — only their port is
+   * replaced — so neither the page nor React re-reports anything. Without
+   * this replay the new backend believes no tab exists: "the current page",
+   * per-tab documents and titles all go blank until the user happens to switch
+   * tabs. The reports mirror exactly what the shell sent at mount time.
+   */
+  replayPluginState(pluginId: string): void {
+    const prefix = `${pluginId}:`;
+    const slots = [...this.views.keys()].filter((slotId) => slotId.startsWith(prefix));
+    for (const slotId of slots) {
+      const view = this.views.get(slotId);
+      const wc = view ? liveContents(view) : null;
+      if (!wc) continue;
+      const mounted = this.mounted.get(slotId);
+      if (mounted) wc.send('pi:plugin:panel-mounted', mounted);
+    }
+    for (const slotId of slots) {
+      const view = this.views.get(slotId);
+      const wc = view ? liveContents(view) : null;
+      if (!wc) continue;
+      const activated = this.activated.get(slotId);
+      if (activated) wc.send('pi:plugin:panel-activated', activated);
+    }
   }
 
   /** Theme tokens are collected by any shell renderer; fan them out to this window's views. */
@@ -255,6 +298,8 @@ export class PluginWebViews {
     }
     this.views.clear();
     this.registered.clear();
+    this.mounted.clear();
+    this.activated.clear();
     this.engineRegistered.clear();
     this.engineSlotsByTab.clear();
     this.engineTagBySlot.clear();
@@ -620,6 +665,7 @@ export class PluginWebViews {
     this.views.delete(slotId);
     this.registered.delete(slotId);
     this.mounted.delete(slotId);
+    this.activated.delete(slotId);
 
     // This tab will never come back under the same key: RELEASE its engine
     // slots. Release, not unregister — unregister only hides, which left the
@@ -808,6 +854,8 @@ export class PluginWebViews {
       if (this.lastTheme) wc.send('pi:plugin:theme', this.lastTheme);
       const mounted = this.mounted.get(slotId);
       if (mounted) wc.send('pi:plugin:panel-mounted', mounted);
+      const activated = this.activated.get(slotId);
+      if (activated) wc.send('pi:plugin:panel-activated', activated);
     });
 
     // A crashed renderer leaves a blank rectangle above the shell; surface it

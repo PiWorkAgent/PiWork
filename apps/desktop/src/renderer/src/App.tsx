@@ -240,6 +240,7 @@ function AppContent() {
             focus: event.focus,
             params: event.params,
             instanceId: event.instanceId,
+            identity: event.identity,
           });
           // Surface the panel's own side: a backend-opened panel must not land
           // in a collapsed column the user cannot see. focus=false means
@@ -269,9 +270,12 @@ function AppContent() {
           }
         }
       } else if (event.type === 'tab-update') {
-        usePanelStore
-          .getState()
-          .updateTab(event.tabId, { title: event.title, params: event.params });
+        usePanelStore.getState().updateTab(event.tabId, {
+          title: event.title,
+          params: event.params,
+          replaceParams: event.replaceParams,
+          identity: event.identity,
+        });
       } else if (event.type === 'tab-focus') {
         const panel = usePanelStore
           .getState()

@@ -648,12 +648,26 @@ export class CapabilityHub {
           throw new Error(`plugin "${pluginId}" does not contribute panel "${panelId}"`);
         }
         const focus = params.focus === true;
-        // `params` ride the open (the viewer pane's `{ file }`).
+        // `params` ride the open (the viewer pane's `{ file }`) and merge into
+        // the tab's restore token.
         const openParams =
           params.params && typeof params.params === 'object' && !Array.isArray(params.params)
             ? (params.params as Record<string, unknown>)
             : undefined;
-        this.emitEvent({ type: 'panel-open', pluginId, panelId, focus, params: openParams });
+        // Stable document identity (canonical URL / absolute path). The shell
+        // focuses an open tab with the same identity instead of duplicating it.
+        const identity =
+          typeof params.identity === 'string' && params.identity.trim()
+            ? params.identity.trim()
+            : undefined;
+        this.emitEvent({
+          type: 'panel-open',
+          pluginId,
+          panelId,
+          focus,
+          params: openParams,
+          identity,
+        });
         return { ok: true, panelId, focus };
       },
     });
@@ -701,17 +715,37 @@ export class CapabilityHub {
         if (!tabId.startsWith(prefix)) {
           throw new Error(`panel.updateTab: "${tabId}" does not belong to plugin "${pluginId}"`);
         }
+        // null clears the override, a non-empty string sets it, '' means "no
+        // title yet" and is ignored — a fresh backend must not wipe the label
+        // the tab was restored with before it has read the page.
         const title =
-          typeof params.title === 'string'
-            ? params.title
-            : params.title === null
-              ? ''
+          params.title === null
+            ? null
+            : typeof params.title === 'string'
+              ? params.title
               : undefined;
         const openParams =
           params.params && typeof params.params === 'object' && !Array.isArray(params.params)
             ? (params.params as Record<string, unknown>)
             : undefined;
-        this.emitEvent({ type: 'tab-update', pluginId, tabId, title, params: openParams });
+        // Params merge by default; a plugin that means "this tab is now empty"
+        // opts into a replace.
+        const replaceParams = params.replaceParams === true;
+        const identity =
+          params.identity === null
+            ? null
+            : typeof params.identity === 'string' && params.identity.trim()
+              ? params.identity.trim()
+              : undefined;
+        this.emitEvent({
+          type: 'tab-update',
+          pluginId,
+          tabId,
+          title,
+          params: openParams,
+          ...(openParams !== undefined ? { replaceParams } : {}),
+          ...(identity !== undefined ? { identity } : {}),
+        });
         return { ok: true, tabId };
       },
     });

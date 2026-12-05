@@ -28,6 +28,7 @@ function reset() {
     runtime: {},
     params: {},
     tabTitles: {},
+    tabIdentity: {},
     activationNonces: {},
     pluginPanelsSynced: false,
   });

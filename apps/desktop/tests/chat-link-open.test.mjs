@@ -64,6 +64,7 @@ function reset(plugins = [plugin()]) {
     runtime: {},
     params: {},
     tabTitles: {},
+    tabIdentity: {},
     activationNonces: {},
     pluginPanelsSynced: false,
   });

@@ -151,7 +151,12 @@ export type PluginEvent =
   | { type: 'state-changed'; pluginId: string; state: PluginRuntimeState; error?: string }
   | { type: 'plugins-changed' }
   /** Backend requested a panel open. focus=false → badge only, no steal.
-   *  `params` ride the open (e.g. `{ file }` for the viewer pane).
+   *  `params` ride the open (e.g. `{ file }` for the viewer pane) and MERGE
+   *  into the tab's restore token.
+   *  `identity` is the document's stable identity (canonical URL / absolute
+   *  path): an open tab with the same identity is focused instead of a
+   *  duplicate being created — including after a restart, when transient
+   *  handles in params may have changed.
    *  `instanceId` is present when the host should mount a NEW instance of a
    *  multi-instance panel (the host tab key is derived from it). */
   | {
@@ -160,18 +165,23 @@ export type PluginEvent =
       panelId?: string;
       focus: boolean;
       params?: Record<string, unknown>;
+      identity?: string;
       instanceId?: string;
     }
   /** A plugin asked to close one of its own panels (e.g. unsplit a pane). */
   | { type: 'panel-close'; pluginId: string; panelId?: string; tabId?: string }
-  /** The backend changed a tab's params/title (a file opened inside the
-   *  viewer's own file tree, a browser page title). */
+  /** The backend changed a tab's params/title/identity (a file opened inside
+   *  the viewer's own file tree, a browser page title). Params merge into the
+   *  restore token; `replaceParams` replaces it (e.g. the tab became empty).
+   *  `title: null` clears the override; '' is ignored. */
   | {
       type: 'tab-update';
       pluginId: string;
       tabId: string;
-      title?: string;
+      title?: string | null;
       params?: Record<string, unknown>;
+      replaceParams?: boolean;
+      identity?: string | null;
     }
   /** Surface an already-open host tab (no new tab, no params matching). */
   | { type: 'tab-focus'; pluginId: string; tabId: string; focus: boolean }
