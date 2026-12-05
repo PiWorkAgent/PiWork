@@ -17,8 +17,8 @@ const MODE_LABELS: Record<PermissionMode, { title: MessageKey; hint: MessageKey 
 /**
  * The permission mode toggle, in the composer's bottom tools row. Quiet in
  * default mode (icon only); loud in 完全访问 (red icon + label) because an
- * open door must stay visible — the choice carries to new sessions within a
- * run, and a restart closes the door again.
+ * open door must stay visible — the choice carries to new sessions and is
+ * persisted by main, so it survives a restart.
  *
  * Hidden in the web build: there is no main process to enforce anything, and
  * a toggle that only pretends would be worse than none.
@@ -49,7 +49,7 @@ export function PermissionModeButton() {
               ? 'h-7 gap-1.5 px-2 text-xs text-red-600 dark:text-red-400 hover:text-red-600 dark:hover:text-red-400'
               : 'h-7 gap-1.5 px-2 text-xs text-muted-foreground'
           }
-          title={`${t(MODE_LABELS[mode].title)} · ${t('权限模式（全局，重启后恢复默认）')}`}
+          title={`${t(MODE_LABELS[mode].title)} · ${t('权限模式（全局，会记住选择）')}`}
         >
           {isFull ? (
             <ShieldAlert className="h-3.5 w-3.5" />

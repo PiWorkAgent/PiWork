@@ -12,8 +12,8 @@ export type { PermissionMode, PermissionDecision, PermissionRequest };
  * Main owns the truth (mode table + pending approvals); this store is the
  * renderer's projection: the composer reads the mode for its badge, and
  * ToolCallDisplay looks up pending approvals by toolCallId to render the
- * inline approval card. The last picked mode seeds sessions with no explicit
- * choice (in-memory only — a restart resets everything); remembered 总是允许
+ * inline approval card. The global mode is persisted by main in settings.json
+ * and starts in `full` when that value is missing; remembered 总是允许
  * approvals stay scoped to one conversation.
  */
 
@@ -40,7 +40,7 @@ interface PermissionState {
 }
 
 export const usePermissionStore = create<PermissionState>((set, get) => ({
-  mode: 'default',
+  mode: 'full',
   pendingByToolCall: {},
 
   setMode: (mode) => {

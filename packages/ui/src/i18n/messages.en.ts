@@ -269,7 +269,7 @@ export const EN_MESSAGES = {
   '清空失败：{message}': 'Failed to clear: {message}',
   正在运行: 'Running',
   等待你的操作: 'Waiting for you',
-  '权限模式（全局，重启后恢复默认）': 'Permission mode (global; resets on restart)',
+  '权限模式（全局，会记住选择）': 'Permission mode (global; remembered across restarts)',
   '后台会话需要审批：{summary}': 'A background session needs approval: {summary}',
   后台会话有一个问题在等你: 'A background session has a question for you',
   后台会话已完成: 'A background session finished',

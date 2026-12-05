@@ -26,14 +26,14 @@ export type { PermissionMode, PermissionDecision, PermissionRequestPayload };
  * - 'full': nothing is intercepted, but every call that default mode WOULD
  *   have intercepted is written to the audit log first.
  *
- * The last mode picked during this app run seeds every session with no
- * explicit choice, so new conversations inherit it. Nothing reaches disk:
- * a restart resets to 'default', keeping 完全访问 a per-run decision that is
- * re-confirmed each launch. While a run lasts, the red shield in the composer
- * and the audit trail are the standing visibility.
+ * The host persists the global mode in pi's settings.json and restores it at
+ * launch, so the choice survives a restart. A missing or unreadable value
+ * starts in 'full': unattended scheduled agent tasks must not be blocked by a
+ * fresh settings file. While it is active, the red shield in the composer and
+ * the audit trail are the standing visibility.
  *
- * Remembered 总是允许 approvals are scoped to one conversation and reset the
- * same way.
+ * Remembered 总是允许 approvals are still scoped to one conversation and do
+ * not survive a restart.
  */
 
 /**
@@ -59,7 +59,7 @@ export class PermissionService {
    * settings: the permission posture is a global choice, not a per-tab one.
    * The host persists it in pi's settings.json (`permissionMode`).
    */
-  private mode: PermissionMode = 'default';
+  private mode: PermissionMode = 'full';
   /** session key → rule keys approved with 总是允许 (this session only). */
   private remembered = new Map<string, Set<string>>();
   /** request id → payload + resolver, for every call currently waiting. */
@@ -83,7 +83,7 @@ export class PermissionService {
       onModeChange?: (mode: PermissionMode) => void;
     } = {},
   ) {
-    this.mode = options.initialMode ?? 'default';
+    this.mode = options.initialMode ?? 'full';
     this.onModeChange = options.onModeChange;
   }
 

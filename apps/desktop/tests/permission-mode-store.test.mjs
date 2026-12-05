@@ -19,7 +19,8 @@ test('permission mode persists in settings.json without losing other keys', () =
     JSON.stringify({ defaultProvider: 'Test', defaultModel: 'deepseek/x', theme: 'dark' }, null, 2),
   );
 
-  assert.equal(readPermissionMode(file), 'default');
+  // Missing value: the app starts in full access (unattended scheduled tasks).
+  assert.equal(readPermissionMode(file), 'full');
   writePermissionMode(file, 'full');
 
   const raw = JSON.parse(readFileSync(file, 'utf8'));
