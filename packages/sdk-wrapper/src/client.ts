@@ -5,6 +5,7 @@ import type { ChatService } from './services/chat.js';
 import type { FileService } from './services/file.js';
 import type { ConfigService } from './services/config.js';
 import type { AuthService } from './services/auth.js';
+import type { FileIndexService } from './services/file-index.js';
 import type { TransportEventType, TransportEventHandler } from '@pi/types';
 
 export interface PiSDKClient {
@@ -15,6 +16,7 @@ export interface PiSDKClient {
   file: FileService;
   config: ConfigService;
   auth: AuthService;
+  fileIndex: FileIndexService;
 
   connect(): Promise<void>;
   disconnect(): Promise<void>;
@@ -30,8 +32,9 @@ export function createSDKClient(params: {
   file: FileService;
   config: ConfigService;
   auth: AuthService;
+  fileIndex: FileIndexService;
 }): PiSDKClient {
-  const { transport, workspace, session, chat, file, config, auth } = params;
+  const { transport, workspace, session, chat, file, config, auth, fileIndex } = params;
 
   return {
     transport,
@@ -41,6 +44,7 @@ export function createSDKClient(params: {
     file,
     config,
     auth,
+    fileIndex,
 
     async connect() {
       await transport.connect();

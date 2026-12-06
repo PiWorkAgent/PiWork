@@ -48,6 +48,10 @@ const READ_ONLY_TOOLS = new Set([
   // Lists which panels/tabs are open; it reads the shell's own view state and
   // touches nothing outside the app.
   PANELS_TOOL_NAME,
+  // The workspace file map is read-only: it answers from an index main built
+  // ahead of time and never touches the filesystem mid-call.
+  'workspace_search',
+  'workspace_map',
   // Discovery only: it lists tool metadata and enables nothing. MCP tools
   // themselves stay high-risk — they are third-party code and can do anything.
   'tool_search',

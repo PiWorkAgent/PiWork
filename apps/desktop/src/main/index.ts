@@ -11,6 +11,9 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'fs';
 import { dirname, join } from 'path';
 import { ENGINE_UA, VlmAnalyzer } from '@main/browser';
 import { TextModelClient } from '@main/ai/text-model-client';
+import { EmbeddingModelClient } from '@main/ai/embedding-model-client';
+import { FileIndexService } from '@main/file-index';
+import { FileIndexSettingsService } from '@main/file-index/settings';
 import { McpConfigStore } from '@main/mcp/config-store';
 import { registerMcpIpc } from '@main/mcp/ipc';
 import { persistBrowserSessionCookies } from '@main/browser/browser-session';
@@ -224,6 +227,49 @@ if (!gotLock) {
     // One-shot text completions for plugins (whole-page translation). Uses the
     // same model registry and the user's default chat model.
     const aiClient = new TextModelClient(sharedModelRegistry, settingsManager);
+
+    // ── Workspace file map ──────────────────────────────────────────────
+    // One index per workspace, built in the background. The embedding model
+    // is a provider the user already configured (TokenHub by default); its key
+    // is resolved by name, never copied into the index settings file.
+    const fileIndexSettings = new FileIndexSettingsService(
+      join(app.getPath('userData'), 'file-index-settings.json'),
+    );
+    const resolveEmbeddingEndpoint = async (override?: {
+      provider: string;
+      model: string;
+      baseUrl?: string;
+    }) => {
+      const configured = fileIndexSettings.get().embedding;
+      const provider = (override?.provider ?? configured.provider).trim();
+      const model = (override?.model ?? configured.model).trim();
+      if (!provider || !model) return null;
+
+      const registered = sharedModelRegistry.getRegisteredProviderConfig(provider);
+      let baseUrl = (override?.baseUrl ?? configured.baseUrl ?? '').trim();
+      if (!baseUrl) baseUrl = registered?.baseUrl?.trim() ?? '';
+      if (!baseUrl) {
+        baseUrl =
+          sharedModelRegistry
+            .getAll()
+            .find((entry) => entry.provider === provider && entry.baseUrl)
+            ?.baseUrl?.trim() ?? '';
+      }
+      const apiKey = await sharedModelRegistry
+        .getApiKeyForProvider(provider)
+        .catch(() => undefined);
+      if (!baseUrl || !apiKey) return null;
+      return { provider, model, baseUrl, apiKey };
+    };
+    const embeddingClient = new EmbeddingModelClient(() => resolveEmbeddingEndpoint());
+    const fileIndexService = new FileIndexService({
+      rootDir: join(app.getPath('userData'), 'file-index'),
+      aiClient,
+      settings: fileIndexSettings,
+      embedding: embeddingClient,
+      resolveEndpoint: resolveEmbeddingEndpoint,
+      onStatus: (status) => windows.broadcast('pi:file-index:status', status),
+    });
 
     injectBundledShell(settingsManager);
 
@@ -450,6 +496,14 @@ if (!gotLock) {
       },
       onSessionCreated: (session, info) => {
         rememberSessionWorkspace(info.sessionKey, info.cwd);
+        // Warm the file map for the workspace this conversation runs in. The
+        // first build can take a minute; doing it here means the first
+        // workspace_search does not pay for it.
+        if (info.cwd && info.cwd !== homeCwd) {
+          void fileIndexService.ensure(info.cwd).catch((err) => {
+            console.warn('[file-index] build failed:', err instanceof Error ? err.message : err);
+          });
+        }
         installPermissionGate(session, info.sessionKey, permissionService);
         // Tool contracts (output bounds, image filtering, error prefix) are a
         // separate afterToolCall wrapper; it must run under the same session
@@ -461,6 +515,13 @@ if (!gotLock) {
       // composition root — the chat service must stay plugin-agnostic, and the
       // IPC transport must not invent lifecycle semantics.
       onRunSettled: (info: RunSettledInfo) => {
+        // The agent may have written or deleted files. Rescan incrementally
+        // so the next search sees them; the map is warm, so only changed
+        // files are re-summarized.
+        const workspace = sessionWorkspaces.get(info.sessionId);
+        if (workspace) {
+          void fileIndexService.refresh(workspace).catch(() => undefined);
+        }
         pluginSystem.pushHostEvent('agent.turnEnd', undefined, {
           sessionId: info.sessionId,
           runId: info.runId,
@@ -470,6 +531,32 @@ if (!gotLock) {
       },
       // Deleting a conversation must also settle anything it is blocked on;
       // otherwise the run, the pending promise and the card outlive the file.
+      fileIndex: {
+        getSettings: () => fileIndexService.getSettings(),
+        setSettings: (patch) => {
+          const next = fileIndexService.setSettings(patch);
+          // Enabling or changing the model must take effect without waiting
+          // for the next run: an incremental rescan embeds only what is
+          // missing (or everything, when the model changed).
+          const workspace = windows.focused()?.workspacePath;
+          if (workspace && next.embedding.enabled) {
+            void fileIndexService.refresh(workspace).catch(() => undefined);
+          }
+          return next;
+        },
+        status: () => fileIndexService.status(windows.focused()?.workspacePath ?? ''),
+        reindex: async () => {
+          const workspace = windows.focused()?.workspacePath;
+          if (!workspace) throw new Error('没有活动工作区');
+          return fileIndexService.reindex(workspace);
+        },
+        testEmbedding: (input) => fileIndexService.testEmbedding(input),
+        ensure: (workspacePath) => {
+          void fileIndexService.ensure(workspacePath).catch((err) => {
+            console.warn('[file-index] build failed:', err instanceof Error ? err.message : err);
+          });
+        },
+      },
       onSessionDeleted: (sessionId) => {
         sessionWorkspaces.delete(sessionId);
         askService.cancelSession(sessionId);
@@ -522,6 +609,7 @@ if (!gotLock) {
         return { id: ctx.workspaceId ?? ctx.workspacePath, path: ctx.workspacePath };
       },
       readPanelSnapshot: (sessionId) => windows.rightPanelSnapshot(sessionId),
+      fileIndex: fileIndexService,
     });
 
     // Plugin kernel boot. The SDK IPC handlers above are already live, so a
@@ -640,6 +728,8 @@ if (!gotLock) {
       todoService.flushSync();
       toolSettings.flushSync();
       voiceSettings.flushSync();
+      fileIndexSettings.flushSync();
+      fileIndexService.dispose();
       voiceInference.dispose();
       pluginSystem.dispose();
     });

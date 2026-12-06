@@ -7,6 +7,7 @@ import { createProxyChatService } from './chat.js';
 import { createProxyFileService } from './file.js';
 import { createProxyConfigService } from './config.js';
 import { createProxyAuthService } from './auth.js';
+import { createProxyFileIndexService } from './file-index.js';
 export interface ProxySDKClientOptions {
   transport: Transport;
 }
@@ -26,5 +27,6 @@ export function createProxySDKClient(options: ProxySDKClientOptions): PiSDKClien
     file: createProxyFileService(transport),
     config: createProxyConfigService(transport),
     auth: createProxyAuthService(transport),
+    fileIndex: createProxyFileIndexService(transport),
   });
 }

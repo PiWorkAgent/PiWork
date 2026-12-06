@@ -1778,3 +1778,120 @@ function decodeXmlEntities(text: string): string {
     .replace(/&apos;/g, "'")
     .replace(/&amp;/g, '&');
 }
+
+// ── Plain-text extraction for the workspace file index ─────────────────
+
+/** Extensions the indexer reads as UTF-8 text. */
+const INDEX_TEXT_EXTENSIONS = new Set([
+  '.txt', '.md', '.markdown', '.mdx', '.rst', '.log', '.csv', '.tsv',
+  '.json', '.json5', '.jsonc', '.yaml', '.yml', '.toml', '.ini', '.cfg', '.conf', '.env',
+  '.xml', '.html', '.htm', '.css', '.scss', '.less', '.svg',
+  '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.rb', '.go', '.rs', '.java', '.kt',
+  '.c', '.h', '.cc', '.cpp', '.hpp', '.cs', '.php', '.sh', '.bash', '.zsh', '.ps1',
+  '.sql', '.graphql', '.gql', '.vue', '.svelte', '.astro',
+]);
+
+/**
+ * Extract a short plain-text preview of one file for summarization.
+ *
+ * Deliberately forgiving: an unreadable or binary file yields '' rather than
+ * an error. The card still gets built from the file name, which is often all a
+ * binary asset can offer.
+ */
+export async function extractIndexText(filePath: string, maxChars = 8_000): Promise<string> {
+  const ext = extname(filePath).toLowerCase();
+  try {
+    // Reading a multi-hundred-MB file to summarize it is never worth the
+    // memory; the name card still makes it findable.
+    if (statSync(filePath).size > 20 * 1024 * 1024) return '';
+    if (ext === '.docx') {
+      const zip = new AdmZip(readFileSync(filePath));
+      const entry = zip.getEntry('word/document.xml');
+      return clipIndexText(entry ? officeXmlToText(entry.getData().toString('utf8')) : '', maxChars);
+    }
+    if (ext === '.pptx') {
+      const zip = new AdmZip(readFileSync(filePath));
+      const slides = zip
+        .getEntries()
+        .filter((e) => /^ppt\/slides\/slide\d+\.xml$/.test(e.entryName))
+        .sort((a, b) => slideNumber(a.entryName) - slideNumber(b.entryName));
+      const parts = slides.map((entry) => extractXmlTexts(entry.getData().toString('utf8')).join(' '));
+      return clipIndexText(parts.filter(Boolean).join('\n'), maxChars);
+    }
+    if (ext === '.xlsx') {
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(readFileSync(filePath) as unknown as ArrayBuffer);
+      const blocks: string[] = [];
+      workbook.eachSheet((sheet) => {
+        if (blocks.length >= 3) return;
+        const lines: string[] = [`[${sheet.name}]`];
+        let rowCount = 0;
+        let lastLine = '';
+        sheet.eachRow((row, rowNumber) => {
+          if (rowCount >= 12 || rowNumber > 30) return;
+          const cells: string[] = [];
+          for (let col = 1; col <= Math.min(12, sheet.columnCount); col += 1) {
+            const text = indexCellText(row.getCell(col).value);
+            // Merged cells repeat the same value across columns; keep one.
+            if (text && cells[cells.length - 1] !== text) cells.push(text);
+          }
+          const line = cells.join(' | ');
+          // Merged rows repeat the whole line; keep one.
+          if (line && line !== lastLine) {
+            lines.push(line);
+            lastLine = line;
+            rowCount += 1;
+          }
+        });
+        blocks.push(lines.join('\n'));
+      });
+      return clipIndexText(blocks.join('\n\n'), maxChars);
+    }
+    if (!INDEX_TEXT_EXTENSIONS.has(ext)) return '';
+    const buffer = readFileSync(filePath);
+    // A NUL byte in the first block is the cheap binary test; text files do
+    // not carry one, and decoding a binary as UTF-8 only produces noise.
+    if (buffer.subarray(0, 8_000).includes(0)) return '';
+    return clipIndexText(buffer.subarray(0, maxChars * 4).toString('utf8'), maxChars);
+  } catch {
+    return '';
+  }
+}
+
+function slideNumber(name: string): number {
+  const match = /slide(\d+)\.xml$/.exec(name);
+  return match ? Number(match[1]) : 0;
+}
+
+function indexCellText(value: ExcelJS.CellValue): string {
+  if (value === null || value === undefined) return '';
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  if (typeof value === 'object') {
+    const rich = (value as { richText?: Array<{ text?: string }> }).richText;
+    if (Array.isArray(rich)) return rich.map((run) => run.text ?? '').join('');
+    const formula = value as { formula?: string; result?: unknown; text?: string };
+    if (formula.result !== undefined && formula.result !== null) return String(formula.result);
+    if (typeof formula.text === 'string') return formula.text;
+    return '';
+  }
+  return String(value);
+}
+
+/** DOCX/PPTX XML → readable lines, preserving paragraph boundaries. */
+function officeXmlToText(xml: string): string {
+  return decodeXmlEntities(
+    xml
+      .replace(/<\/(?:w:p|w:tr)>/g, '\n')
+      .replace(/<\/w:tc>/g, ' | ')
+      .replace(/<[^>]+>/g, ''),
+  )
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ *\| *\| */g, ' | ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function clipIndexText(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  return trimmed.length > maxChars ? trimmed.slice(0, maxChars) : trimmed;
+}

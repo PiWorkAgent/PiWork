@@ -48,6 +48,7 @@ import {
 import { BuiltinProvidersSection } from './models/builtin-providers-section';
 import { CustomProvidersSection } from './models/custom-providers-section';
 import { ProviderLoginDialog } from './models/provider-login-dialog';
+import { EmbeddingIndexSection } from './models/embedding-index-section';
 
 const DEFAULT_PROVIDER: ProviderEntry = {
   baseUrl: 'https://api.example.com/v1',
@@ -472,7 +473,12 @@ export function ModelsSettingsPage() {
           provider URL or API key widens the page instead of wrapping.
           `!important` is required: Radix sets `display: table` as an inline
           style, which a plain class rule cannot override. */}
-      <ScrollArea className="flex-1 px-6 py-4" viewportClassName="[&>div]:!block [&>div]:!min-w-0">
+      {/* The horizontal padding must live INSIDE the viewport. Radix clips
+          overflow at the viewport edge; with the padding on Root instead, a
+          focus ring on a full-width control touches that edge and its left
+          side is cut off. The inner wrapper keeps the same 24px inset while
+          moving the clip boundary 24px to the left. */}
+      <ScrollArea className="flex-1 py-4" viewportClassName="[&>div]:!block [&>div]:!min-w-0 [&>div]:!px-6">
         {/* Custom providers always lead. They are the user's own setup — not
             catalog entries — and the section stays short: at most a few cards
             when configured, one muted line when not. Keeping the position
@@ -480,6 +486,13 @@ export function ModelsSettingsPage() {
         {customSection}
         <Separator className="my-5" />
         {builtinSection}
+
+        {hasAuthApi() && (
+          <>
+            <Separator className="my-5" />
+            <EmbeddingIndexSection providers={providers} />
+          </>
+        )}
 
         <p className="pb-2 pt-4 text-[0.6875rem] text-muted-foreground/70">
           {t('内置服务商的登录凭据保存在 ~/.pi/agent/auth.json；自定义配置保存在 ~/.pi/agent/models.json。')}

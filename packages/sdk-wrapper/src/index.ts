@@ -7,6 +7,7 @@ export * from './services/session.js';
 export * from './services/chat.js';
 export * from './services/file.js';
 export * from './services/config.js';
+export * from './services/file-index.js';
 export * from './services/auth.js';
 export * from './proxy/index.js';
 export * from './utils/model-selection.js';

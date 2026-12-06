@@ -343,6 +343,11 @@ async function handleRequest(server: ViteDevServer, method: string, params: any)
       }
       break;
 
+    case 'fileIndex':
+      // The index is a desktop feature: it lives in the main process next to
+      // the filesystem and the provider credentials.
+      throw new Error('文件索引仅在桌面应用中可用');
+
     case 'system':
       switch (action) {
         case 'selectDirectory': return openNativeFolderPicker();

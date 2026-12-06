@@ -12,6 +12,11 @@ import {
 } from '@pi/sdk-wrapper/adapters';
 import type { PluginDoc, RealChatServiceOptions } from '@pi/sdk-wrapper/adapters';
 import type { WorkspaceService, SessionService, FileService, ConfigService, ChatService, AuthService, SendMessageParams, FileSearchOptions } from '@pi/sdk-wrapper';
+import type {
+  EmbeddingTestResult,
+  FileIndexSettings,
+  FileIndexStatus,
+} from '@pi/types';
 import { windows } from '@main/windows';
 import { APP_NAME } from '@main/branding';
 import { hostWindowOf } from './guard';
@@ -26,6 +31,25 @@ let configService: ConfigService;
 let chatService: ChatService;
 let authService: AuthService;
 let authIpc: AuthIpc;
+let fileIndexIpc: FileIndexIpc | undefined;
+
+/**
+ * The slice of the workspace file index the renderer can configure. Building
+ * and querying stay in main; this surface is settings, status and a rebuild.
+ */
+export interface FileIndexIpc {
+  getSettings(): FileIndexSettings;
+  setSettings(patch: Partial<FileIndexSettings>): FileIndexSettings;
+  status(): FileIndexStatus;
+  reindex(): Promise<FileIndexStatus>;
+  testEmbedding(input: {
+    provider: string;
+    model: string;
+    baseUrl?: string;
+  }): Promise<EmbeddingTestResult>;
+  /** Fire-and-forget background build (used when a workspace's tree loads). */
+  ensure(workspacePath: string): void;
+}
 
 interface SdkRequest {
   id: string;
@@ -48,6 +72,8 @@ export interface RegisterIpcHandlersOptions {
   onSessionDeleted?: (sessionId: string) => void;
   /** MCP servers — see RealChatServiceOptions.mcp. */
   mcp?: RealChatServiceOptions['mcp'];
+  /** Workspace file map (settings/status/IPC); the index itself lives in main. */
+  fileIndex?: FileIndexIpc;
 }
 
 let onSessionDeletedHook: ((sessionId: string) => void) | undefined;
@@ -64,6 +90,7 @@ export function registerIpcHandlers(
   // the app bundle (unlike process.cwd() in packaged builds).
   const defaultCwd = app.getPath('home');
 
+  fileIndexIpc = options?.fileIndex;
   workspaceService = createRealWorkspaceService();
   sessionService = createRealSessionService();
   fileService = createRealFileService();
@@ -220,6 +247,7 @@ async function routeRequest(
     case 'session': return handleSession(action, params);
     case 'chat': return handleChat(action, params);
     case 'file': return handleFile(action, params);
+    case 'fileIndex': return handleFileIndex(action, params);
     case 'config': return handleConfig(action, params);
     // Auth is the one service whose state is per-window (a login belongs to
     // the window that started it), so it needs the caller, not just the args.
@@ -343,13 +371,39 @@ async function handleFile(action: string, params: unknown): Promise<unknown> {
   const p = params as Record<string, unknown>;
   switch (action) {
     case 'read': return fileService.read(p.workspaceId as string, p.path as string);
-    case 'list': return fileService.list(p.workspaceId as string, (p.directory ?? p.dirPath) as string | undefined);
+    case 'list': {
+      // The file tree loading is the earliest reliable "this workspace is on
+      // screen" signal; start the map build in the background.
+      const workspaceId = p.workspaceId as string;
+      if (workspaceId) {
+        try {
+          fileIndexIpc?.ensure(workspaceId);
+        } catch {
+          /* indexing is best-effort */
+        }
+      }
+      return fileService.list(workspaceId, (p.directory ?? p.dirPath) as string | undefined);
+    }
     case 'write': return fileService.write(p.workspaceId as string, p.path as string, p.content as string);
     case 'delete': return fileService.delete(p.workspaceId as string, p.path as string);
     case 'readOffice': return fileService.readOffice(p.workspaceId as string, p.path as string);
     case 'search': return fileService.search(p.workspaceId as string, p.query as string, p.options as FileSearchOptions | undefined);
     case 'cancelSearch': return fileService.cancelSearch(p.searchId as string);
     default: throw new Error(`Unknown file action: ${action}`);
+  }
+}
+
+async function handleFileIndex(action: string, params: unknown): Promise<unknown> {
+  if (!fileIndexIpc) throw new Error('文件索引仅在桌面应用中可用');
+  const p = params as Record<string, unknown>;
+  switch (action) {
+    case 'getSettings': return fileIndexIpc.getSettings();
+    case 'setSettings': return fileIndexIpc.setSettings((p.settings ?? {}) as Partial<FileIndexSettings>);
+    case 'status': return fileIndexIpc.status();
+    case 'reindex': return fileIndexIpc.reindex();
+    case 'testEmbedding':
+      return fileIndexIpc.testEmbedding(p as { provider: string; model: string; baseUrl?: string });
+    default: throw new Error(`Unknown fileIndex action: ${action}`);
   }
 }
 

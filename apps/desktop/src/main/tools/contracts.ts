@@ -122,6 +122,25 @@ export const CORE_CONTRACTS: Record<string, ToolContract> = {
     domain: 'filesystem',
     summary: 'Find files by name/description in the workspace; returns paths for a later read/open.',
   },
+  workspace_search: {
+    domain: 'filesystem',
+    summary: 'Search the workspace file map by meaning or keyword; returns paths plus one-line summaries.',
+    guidelines: [
+      'Use it when the user describes what a file is about, or when the name does not describe the content.',
+      'It covers Office and PDF files that grep cannot read. Read a hit with read before acting on it.',
+      'For an exact symbol, string or file name, grep/find is cheaper and more precise.',
+    ],
+    limits: { maxOutputChars: 6_000, maxOutputLines: 200 },
+  },
+  workspace_map: {
+    domain: 'filesystem',
+    summary: 'List workspace files (or one directory) with a one-line description each, without reading them.',
+    guidelines: [
+      'Call it at the start of a task when you do not yet know what the workspace contains.',
+      'The output is a partial map bounded by depth and size; narrow directory or use workspace_search for more.',
+    ],
+    limits: { maxOutputChars: 6_000, maxOutputLines: 300 },
+  },
   todotool: {
     domain: 'planning',
     summary: 'Replace the working checklist for the current task (working memory, not the user planner).',

@@ -31,6 +31,7 @@ import {
   type TodoStatus,
 } from '@pi/types';
 import { formatAuditText } from '@pi/sdk-wrapper';
+import type { FileIndexService } from './file-index/index';
 import type { AskService } from './asks';
 import { takeToolSession } from './plugins/session-context';
 import { countTodos, type TodoService } from './todos';
@@ -92,6 +93,8 @@ export interface HostAgentToolDeps {
    * state as unavailable instead of failing the turn.
    */
   readPanelSnapshot?: (sessionId: string | undefined) => Promise<PanelSnapshot | null>;
+  /** Workspace file map. Absent in tests and the web build. */
+  fileIndex?: FileIndexService;
 }
 
 /**
@@ -187,6 +190,9 @@ export function createHostAgentTools(deps: HostAgentToolDeps): AgentCustomTool[]
         };
       },
     },
+    ...(deps.fileIndex
+      ? [createWorkspaceSearchTool(deps.fileIndex, deps), createWorkspaceMapTool(deps.fileIndex, deps)]
+      : []),
   ];
   for (const tool of tools) {
     tool.promptSnippet = toolContracts.snippetFor(tool.name, tool.description);
@@ -289,6 +295,128 @@ function formatTodoResult(snapshot: TodoSnapshot, warnings: string[]): string {
   let text = `任务清单已更新：${todos.length} 项（${summary}）\n${lines.join('\n')}`;
   if (warnings.length > 0) text += `\n\n注意：${warnings.join('；')}`;
   return text;
+}
+
+// ── workspace_search / workspace_map ────────────────────────────────────
+
+const WORKSPACE_SEARCH_TOOL = 'workspace_search';
+const WORKSPACE_MAP_TOOL = 'workspace_map';
+
+/** The workspace the calling conversation belongs to, or a clear failure. */
+function requireWorkspace(deps: HostAgentToolDeps, toolCallId: string, toolName: string) {
+  const sessionId = sessionForToolCall(toolCallId);
+  const workspace = deps.resolveWorkspace?.(sessionId) ?? null;
+  if (!workspace) {
+    throw new Error(`${toolName}: 没有活动工作区。请先打开一个工作区。`);
+  }
+  return workspace;
+}
+
+function createWorkspaceSearchTool(fileIndex: FileIndexService, deps: HostAgentToolDeps): AgentCustomTool {
+  return {
+    name: WORKSPACE_SEARCH_TOOL,
+    label: WORKSPACE_SEARCH_TOOL,
+    readOnly: true,
+    description:
+      'Search the workspace file map by meaning or keyword. The map holds one line per file — its path, ' +
+      'what the file is, and key names inside it — so this finds files even when the file name does not ' +
+      'describe the content, and it covers Office/PDF files that grep cannot read. Returns paths plus ' +
+      'summaries only: call read on a result to see the actual content. Prefer this when the user describes ' +
+      'what a file is about; use grep/find when they give an exact symbol, string or file name.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Natural-language description ("启明的报价表", "处理登录的代码") or keywords.',
+        },
+        limit: {
+          type: 'number',
+          minimum: 1,
+          maximum: 20,
+          description: 'Maximum results; default 8.',
+        },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    execute: async (toolCallId, params) => {
+      const workspace = requireWorkspace(deps, toolCallId, WORKSPACE_SEARCH_TOOL);
+      const query = typeof params.query === 'string' ? params.query.trim() : '';
+      if (!query) throw new Error('workspace_search: query 不能为空');
+      const limit =
+        typeof params.limit === 'number' && Number.isFinite(params.limit)
+          ? Math.max(1, Math.min(20, Math.round(params.limit)))
+          : 8;
+
+      const hits = await fileIndex.search(workspace.path, query, limit);
+      const status = fileIndex.status(workspace.path);
+      const footer =
+        status.state === 'indexing'
+          ? `\n\n（索引仍在建立：${status.indexed}/${status.total}，稍后结果会更完整。）`
+          : '';
+      const text =
+        hits.length === 0
+          ? `文件地图里没有找到与「${query}」匹配的文件。可以换个说法，或用 find/grep 按文件名和内容查找。${footer}`
+          : [
+              `文件地图命中 ${hits.length} 个（路径相对工作区）：`,
+              ...hits.map((hit) => `- ${hit.path} — ${hit.summary}`),
+              '',
+              '下一步：用 read 读取需要的文件，再用 edit/write 修改。',
+            ].join('\n') + footer;
+
+      return {
+        content: [{ type: 'text' as const, text }],
+        details: {
+          query,
+          workspace: workspace.path,
+          hits,
+          indexState: status.state,
+        },
+      };
+    },
+  };
+}
+
+function createWorkspaceMapTool(fileIndex: FileIndexService, deps: HostAgentToolDeps): AgentCustomTool {
+  return {
+    name: WORKSPACE_MAP_TOOL,
+    label: WORKSPACE_MAP_TOOL,
+    readOnly: true,
+    description:
+      'List files in the workspace (or one directory) with a one-line description of each, without reading ' +
+      'their contents. Use it at the start of a task to see what exists, or before asking the user where a ' +
+      'file lives. Prefer workspace_search when you already know what you are looking for.',
+    parameters: {
+      type: 'object',
+      properties: {
+        directory: {
+          type: 'string',
+          description: 'Workspace-relative directory (e.g. "src/auth"). Omit for the whole workspace.',
+        },
+        depth: {
+          type: 'number',
+          minimum: 1,
+          maximum: 6,
+          description: 'Path segments below `directory` to include; default 6 (all).',
+        },
+      },
+      additionalProperties: false,
+    },
+    execute: async (toolCallId, params) => {
+      const workspace = requireWorkspace(deps, toolCallId, WORKSPACE_MAP_TOOL);
+      const directory = typeof params.directory === 'string' ? params.directory : undefined;
+      const depth =
+        typeof params.depth === 'number' && Number.isFinite(params.depth)
+          ? Math.max(1, Math.min(6, Math.round(params.depth)))
+          : 6;
+      const text = await fileIndex.map(workspace.path, { directory, depth });
+      return {
+        content: [{ type: 'text' as const, text }],
+        details: { workspace: workspace.path, directory: directory ?? '', depth },
+      };
+    },
+  };
 }
 
 // ── panels_list ─────────────────────────────────────────────────────────

@@ -5,6 +5,8 @@ import { createRealFileService } from './file.js';
 import { createRealConfigService } from './config.js';
 import { createRealAuthService } from './auth.js';
 
+export { extractIndexText } from './file.js';
+
 export {
   createRealWorkspaceService,
   createRealSessionService,

@@ -928,6 +928,33 @@ export const EN_MESSAGES = {
   '更新包会下载到本机的下载文件夹，安装前需要退出 PiWork。':
     'The installer downloads to your Downloads folder; PiWork quits before installing it.',
   对话导航: 'Conversation navigation',
+  // ── Workspace file index / embedding ──
+  嵌入模型: 'Embedding model',
+  '文件地图用这个模型把文件摘要变成向量，让「价格表」也能找到「报价」。不启用时只按关键词搜索。':
+    'The file map uses this model to turn each file summary into a vector, so “price list” can find “quote”. Without it, search is keyword-only.',
+  '启用向量检索': 'Enable semantic search',
+  服务商: 'Provider',
+  '选择已配置的服务商': 'Choose a configured provider',
+  '还没有自定义服务商。先在上方「自定义服务商」里添加 TokenHub（Base URL 填 https://tokenhub.tencentmaas.com/v1）。':
+    'No custom provider yet. Add TokenHub under “Custom providers” above (Base URL: https://tokenhub.tencentmaas.com/v1).',
+  拉取: 'Fetch',
+  '没有拉到模型列表，可以直接输入模型 ID。':
+    'Could not list models; type the model ID directly.',
+  'Base URL（可选）': 'Base URL (optional)',
+  '重建索引': 'Rebuild index',
+  重建失败: 'Rebuild failed',
+  '连接正常 · {dim} 维 · {ms}ms': 'Connected · {dim} dims · {ms}ms',
+  '正在读取文件索引设置…': 'Loading file index settings…',
+  索引状态: 'Index status',
+  '已索引 {indexed}/{total} 个文件 · 向量 {vectorReady} 个':
+    '{indexed}/{total} files indexed · {vectorReady} with vectors',
+  '打开一个工作区后开始建立索引。': 'Open a workspace to start indexing.',
+  '文件摘要和关键词会发送到所选服务商；关闭后文件内容不会离开本机，检索也只用关键词。':
+    'File summaries and keywords are sent to the selected provider. With this off, file contents stay on this machine and search is keyword-only.',
+  建立中: 'Indexing',
+  就绪: 'Ready',
+  出错: 'Error',
+  未开始: 'Not started',
   // ---- END ----
 } as const;
 
