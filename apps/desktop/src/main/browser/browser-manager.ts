@@ -1,5 +1,10 @@
-import { WebContentsView, BrowserWindow, app, session, nativeImage } from 'electron';
+import { WebContentsView, BrowserWindow, app, session, nativeImage, ipcMain } from 'electron';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import {
+  ENGINE_EXEC_CHANNEL,
+  ENGINE_REPLY_CHANNEL,
+} from '../../shared/engine-ipc';
 import { BROWSER_HELPERS_JS } from './browser-helpers';
 import { ESCAPE_GUARD_JS } from './escape-guard';
 import { computeFitZoom } from './browser-fit';
@@ -108,6 +113,13 @@ const ENGINE_WEB_PREFS = {
   partition: 'persist:pi-browser',
   contextIsolation: true,
   sandbox: true,
+  // The engine preload runs in every frame (main frame and iframes) so the
+  // page guards land at document start and automation can execute in an
+  // isolated world in cross-origin frames too. The page cannot reach the
+  // bridge: contextIsolation + no contextBridge exposure.
+  nodeIntegrationInSubFrames: true,
+  // Resolved from the bundle (out/main/index.mjs → out/preload/engine.js).
+  preload: fileURLToPath(new URL('../preload/engine.js', import.meta.url)),
   backgroundThrottling: false,
 } as const;
 
@@ -124,6 +136,56 @@ const ENGINE_WEB_PREFS = {
  * URL so re-activation reloads rather than resurrecting.
  */
 const MAX_TABS = 8;
+
+/**
+ * How long a tab may sit with no CDP traffic before the debugger is detached.
+ *
+ * An attached debugger is itself a fingerprint: zhipin.com's anti-debug SDK
+ * notices that console serialization has slowed and reloads the document in a
+ * loop ("持续自刷") until the debugger is gone. Automation attaches CDP lazily
+ * and a human may keep browsing the same tab afterwards, so it must not stay
+ * attached for the tab's lifetime. Every command pushes the deadline out;
+ * re-attaching costs a few milliseconds and happens on the next command.
+ * The timer is unref'd so a pending detach never holds the process open.
+ */
+const CDP_IDLE_DETACH_MS = 15_000;
+
+/**
+ * In-flight requests to the engine preload. Ids are process-global so several
+ * windows' managers cannot collide; a reply is accepted only from the frame
+ * that was asked (frame-token check), so no other frame can answer for it.
+ */
+const enginePending = new Map<
+  number,
+  { resolve: (value: unknown) => void; timer: ReturnType<typeof setTimeout>; frameToken: string }
+>();
+let engineRequestSeq = 0;
+let engineReplyInstalled = false;
+
+function installEngineReply(): void {
+  if (engineReplyInstalled) return;
+  engineReplyInstalled = true;
+  ipcMain.on(
+    ENGINE_REPLY_CHANNEL,
+    (event, msg: { id?: number; ok?: boolean; value?: unknown }) => {
+      if (!msg || typeof msg.id !== 'number') return;
+      const pending = enginePending.get(msg.id);
+      if (!pending) return;
+      let token = '';
+      try {
+        token = event.senderFrame?.frameToken ?? '';
+      } catch {
+        /* frame already gone */
+      }
+      if (token && pending.frameToken && token !== pending.frameToken) return;
+      enginePending.delete(msg.id);
+      clearTimeout(pending.timer);
+      pending.resolve(msg.ok === true ? msg.value : undefined);
+    },
+  );
+}
+
+
 
 /**
  * Challenge detection is a session-wide webRequest hook (the browser partition
@@ -182,6 +244,10 @@ class BrowserTab {
   debuggerMessageHandler:
     | ((event: Electron.Event, method: string, params: Record<string, unknown>) => void)
     | null = null;
+  /** Detaches CDP once automation has been quiet for CDP_IDLE_DETACH_MS. */
+  cdpIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Identifier Page.addScriptToEvaluateOnNewDocument returned, removed on detach. */
+  newDocumentScriptId: string | null = null;
   /** Live zoom factor of this tab's page. */
   currentZoom = 1;
   /** A navigate() is in flight — load handlers skip their work. */
@@ -196,8 +262,6 @@ class BrowserTab {
   refreshCompositorTimer: ReturnType<typeof setTimeout> | null = null;
   /** Millis of the last show — the LRU eviction rank. */
   lastShownAt = 0;
-  /** Isolated-world context per child frame — the only way into cross-origin ones. */
-  frameContexts: Map<string, number> | null = null;
   /** Ref numbers handed to each frame's documents start at this base. */
   frameRefBase: Map<string, number> | null = null;
   /** Ref id → frameId, so an action on a frame's ref runs in that frame. */
@@ -425,6 +489,10 @@ export class BrowserManager {
         /* destroyed — keep the record empty rather than throw out of closeTab */
       }
       this.evictedTabs.set(tabId, { url, title });
+    }
+    if (t.cdpIdleTimer) {
+      clearTimeout(t.cdpIdleTimer);
+      t.cdpIdleTimer = null;
     }
     try {
       if (t.debuggerAttached) t.wc.debugger.detach();
@@ -770,6 +838,13 @@ export class BrowserManager {
     // crosses the boundary is started over at its target — a page's
     // navigator.userAgent can only change as its navigation starts.
     wc.on('did-start-navigation', (details) => {
+      // A new document (top or child) invalidates every frame ref band and
+      // mapping; they are keyed by frame token, whose world just went away.
+      if (!details.isSameDocument) {
+        t.frameRefBase = null;
+        t.refFrames = null;
+        t.frameSeq = 0;
+      }
       if (!details.isMainFrame || details.isSameDocument) return;
       this.presentUserAgent(t, userAgentForPage(details.url, this.userAgents));
     });
@@ -852,7 +927,24 @@ export class BrowserManager {
       const message = event.message;
       if (message === '__pi-zoom:in') this.applyManualZoom(t, BrowserManager.ZOOM_STEP);
       else if (message === '__pi-zoom:out') this.applyManualZoom(t, 1 / BrowserManager.ZOOM_STEP);
+      else if (message.startsWith('__pi-dialog:')) {
+        // A stubbed dialog reported itself (DIALOG_GUARD_JS). Keep the text
+        // so the action result can say what the page asked.
+        const rest = message.slice('__pi-dialog:'.length);
+        const sep = rest.indexOf(':');
+        const payload = sep >= 0 ? rest.slice(sep + 1) : rest;
+        try {
+          t.lastDialog = decodeURIComponent(payload);
+        } catch {
+          t.lastDialog = payload;
+        }
+      }
     });
+
+    // The page guards (escape + dialog stubs) are installed by the engine
+    // preload in each frame's own world at document start — before any page
+    // script. See src/preload/engine.ts and src/shared/page-guards.ts.
+
     // Cmd+0 / Ctrl+0 — Chrome's reset: drop this site's manual zoom and
     // re-fit. (Keyboard is the one input before-input-event can see.)
     wc.on('before-input-event', (event, input) => {
@@ -928,6 +1020,10 @@ export class BrowserManager {
     });
     wc.on('destroyed', () => {
       tabsByWebContentsId.delete(wc.id);
+      if (t.cdpIdleTimer) {
+        clearTimeout(t.cdpIdleTimer);
+        t.cdpIdleTimer = null;
+      }
       // Deferred: `destroyed` fires from inside Chromium's own teardown, and
       // closeTab() detaches the view and closes the webContents — re-entering
       // the view tree there is exactly where a native crash lives.
@@ -1104,23 +1200,12 @@ export class BrowserManager {
     ): void => {
       if (method === 'Page.frameNavigated' && params?.frame) {
         const frame = params.frame as { id?: string; url?: string; parentId?: string };
-        // A new top document invalidates every frame world and ref mapping.
-        if (!frame.parentId) {
-          t.frameContexts = null;
-          t.frameRefBase = null;
-          t.refFrames = null;
-          t.frameSeq = 0;
-        } else if (frame.id) {
-          // A child frame that navigates gets a NEW execution context; keeping
-          // the old id would make every later frame snapshot fail silently.
-          t.frameContexts?.delete(frame.id);
-          t.frameRefBase?.delete(frame.id);
-          if (t.refFrames) {
-            for (const [ref, fid] of t.refFrames) {
-              if (fid === frame.id) t.refFrames.delete(ref);
-            }
-          }
-        }
+        // Any new document invalidates every frame ref mapping. (Native
+        // navigation handlers do this too; this is the fallback while an
+        // upload/full-page automation session is attached.)
+        t.frameRefBase = null;
+        t.refFrames = null;
+        t.frameSeq = 0;
         const url = frame.url || '';
         if (url && !url.startsWith('about:')) {
           this.urlChangedCallbacks.forEach((cb) => cb(t.id, url));
@@ -1158,10 +1243,20 @@ export class BrowserManager {
     t.debuggerMessageHandler = onDebuggerMessage;
     wc.debugger.on('message', onDebuggerMessage);
 
-    // Enable necessary CDP domains
+    // Enable ONLY Page. Do NOT enable Runtime or Accessibility:
+    //
+    // `Runtime.enable` is the canonical "a debugger is attached" signal. It
+    // makes V8 serialize every console argument to deliver
+    // Runtime.consoleAPICalled, and anti-bot SDKs time that serialization
+    // (zhipin.com's `Performance` detector runs console.log vs console.table on
+    // a big object and reloads the page when log is much slower). Runtime is
+    // only needed for console/execution-context EVENTS, which this manager
+    // never consumes — `Runtime.evaluate` (including with a contextId from
+    // Page.createIsolatedWorld) works without it. Page stays: frameNavigated /
+    // loadEventFired / javascriptDialogOpening drive the tab's lifecycle.
+    // With Runtime off, a CDP-attached tab is not what these detectors watch
+    // for; verified against zhipin.com (30s attached, no reload, no dts event).
     await this.sendCommand(t, 'Page.enable');
-    await this.sendCommand(t, 'Runtime.enable');
-    await this.sendCommand(t, 'Accessibility.enable');
 
     // Inject the helpers immediately
     this.injectHelpers(t);
@@ -1171,14 +1266,30 @@ export class BrowserManager {
     // the injection that happens at did-finish-load (zhipin.com does exactly
     // that, on a timer). Injected for every new document of the tab.
     try {
-      await this.sendCommand(t, 'Page.addScriptToEvaluateOnNewDocument', {
+      // Keep the identifier: detaching removes the script, so a tab that goes
+      // back to plain browsing leaves future documents untouched.
+      if (t.newDocumentScriptId) {
+        await this.sendCommand(t, 'Page.removeScriptToEvaluateOnNewDocument', {
+          identifier: t.newDocumentScriptId,
+        }).catch(() => {});
+        t.newDocumentScriptId = null;
+      }
+      const added = await this.sendCommand(t, 'Page.addScriptToEvaluateOnNewDocument', {
         source: ESCAPE_GUARD_JS,
       });
+      const identifier = added?.identifier;
+      t.newDocumentScriptId = typeof identifier === 'string' ? identifier : null;
     } catch {
       /* older engines: the did-finish-load copy still covers most pages */
     }
 
-    console.log('[BrowserManager] Connected to tab', t.id, 'via debugger API');
+    // Always name the caller and the tab's browsing state: an unexplained
+    // attach is how "manual browsing" turned into a self-reloading page.
+    console.log(
+      `[BrowserManager] Connected to tab ${t.id} via debugger API` +
+        ` (reason=${reason ?? 'unknown'}, displayLoaded=${t.displayLoaded})`,
+    );
+    this.touchCdp(t);
   }
 
   /** Check if the debugger is attached to the target tab and it is alive. */
@@ -1188,12 +1299,84 @@ export class BrowserManager {
     return t.alive();
   }
 
+  /**
+   * Push the idle-detach deadline out. Called on every CDP command, so a tab
+   * stays attached exactly as long as automation is actually talking to it.
+   */
+  private touchCdp(t: BrowserTab): void {
+    // A command that lands after detach must not re-arm the timer.
+    if (!t.debuggerAttached) return;
+    if (t.cdpIdleTimer) clearTimeout(t.cdpIdleTimer);
+    t.cdpIdleTimer = setTimeout(() => {
+      t.cdpIdleTimer = null;
+      this.detachCdp(t);
+    }, CDP_IDLE_DETACH_MS);
+    // Never let a waiting detach keep a test or a shutting-down app alive.
+    (t.cdpIdleTimer as { unref?: () => void }).unref?.();
+  }
+
+  /**
+   * Detach the debugger from a tab, leaving it a plain browsing tab.
+   *
+   * A page that reacted to the debugger (zhipin.com reloads itself while one
+   * is attached) stops on its next load once the session is gone. Helpers
+   * already injected into the current document cannot be un-injected, so the
+   * tab is not fully clean until it navigates; what matters for the loop is
+   * the debugger's absence in the new document.
+   */
+  detach(tabId?: string): void {
+    const t = this.tab(tabId);
+    if (!t) return;
+    this.detachCdp(t);
+  }
+
+  private detachCdp(t: BrowserTab, why = 'idle'): void {
+    if (t.cdpIdleTimer) {
+      clearTimeout(t.cdpIdleTimer);
+      t.cdpIdleTimer = null;
+    }
+    // Drop the new-document guard while the session still exists. sendCommand
+    // re-arms the idle timer, so disarm it again below before detaching.
+    const scriptId = t.newDocumentScriptId;
+    t.newDocumentScriptId = null;
+    if (t.debuggerAttached && scriptId) {
+      void this.sendCommand(t, 'Page.removeScriptToEvaluateOnNewDocument', {
+        identifier: scriptId,
+      }).catch(() => {});
+      if (t.cdpIdleTimer) {
+        clearTimeout(t.cdpIdleTimer);
+        t.cdpIdleTimer = null;
+      }
+    }
+    if (!t.debuggerAttached) return;
+    if (t.debuggerMessageHandler) {
+      try { t.wc.debugger.removeListener('message', t.debuggerMessageHandler); } catch { /* gone */ }
+      t.debuggerMessageHandler = null;
+    }
+    try { t.wc.debugger.detach(); } catch { /* already detached */ }
+    t.debuggerAttached = false;
+    // Back to display semantics: future loads stop injecting automation
+    // helpers. A later connect() sets this again and re-injects.
+    t.automationActive = false;
+    // Frame refs belonged to the page as much as to the session; drop them.
+    t.frameRefBase = null;
+    t.refFrames = null;
+    t.frameSeq = 0;
+    console.log(
+      `[BrowserManager] Detached CDP from tab ${t.id}` +
+        ` (${why === 'idle' ? `idle ${CDP_IDLE_DETACH_MS}ms` : why})`,
+    );
+  }
+
   /** ——— Toolbar navigation ——— */
 
   /** Navigate back in browsing history. */
   navigateBack(tabId?: string): void {
     const t = this.tab(tabId);
     if (t && t.wc.canGoBack()) {
+      // A toolbar action is display work: drop any automation session first,
+      // or the page the user navigates to still sees a debugger.
+      this.detachCdp(t, 'display navigation');
       t.wc.goBack();
     }
   }
@@ -1202,13 +1385,19 @@ export class BrowserManager {
   navigateForward(tabId?: string): void {
     const t = this.tab(tabId);
     if (t && t.wc.canGoForward()) {
+      this.detachCdp(t, 'display navigation');
       t.wc.goForward();
     }
   }
 
   /** Reload the current page. */
   reload(tabId?: string): void {
-    this.tab(tabId)?.wc.reload();
+    const t = this.tab(tabId);
+    if (!t) return;
+    // The toolbar's reload is the user taking over — reload without the
+    // debugger, or the fresh document is flagged from its first script.
+    this.detachCdp(t, 'display reload');
+    t.wc.reload();
   }
 
   /** Load a URL directly via webContents (handles redirects natively). */
@@ -1227,6 +1416,9 @@ export class BrowserManager {
   async openUrl(url: string, tabId?: string): Promise<{ url: string; title: string }> {
     const t = this.requireTab(tabId);
     if (!t.alive()) throw new Error('Browser tab not available');
+    // Address-bar / restore / new-tab navigation is the human browsing again;
+    // detach before the load so this document is inspected without a debugger.
+    this.detachCdp(t, 'display navigation');
     t.displayLoaded = true;
     await new Promise<void>((resolve, reject) => {
       const wc = t.wc;
@@ -1416,6 +1608,89 @@ export class BrowserManager {
     try { t.wc.setZoomFactor(t.currentZoom); } catch {}
   }
 
+  /** ——— Native execution (no CDP) ——— */
+
+  /**
+   * Run code in the tab's main-frame ISOLATED world (see the engine preload).
+   *
+   * Helpers, snapshots, actionability and the ref table live in that world:
+   * the page shares the DOM but can neither see nor patch them. Page globals
+   * are deliberately invisible here; arbitrary page JS (the agent's
+   * `browser.evaluate`) still uses `webContents.executeJavaScript` instead.
+   */
+  private async exec(t: BrowserTab, code: string): Promise<unknown> {
+    return this.execInFrameToken(t, t.wc.mainFrame, code);
+  }
+
+  /** The live frame with this Chromium frame token, if it still exists. */
+  private frameById(t: BrowserTab, frameId: string): Electron.WebFrameMain | null {
+    if (!t.alive()) return null;
+    for (const f of t.wc.mainFrame.framesInSubtree) {
+      if (f.frameToken === frameId) return f;
+    }
+    return null;
+  }
+
+  /** Current frames, top first: { frameId (frame token), url, parentId }. */
+  private listFrames(t: BrowserTab): Array<{ frameId: string; url: string; parentId?: string }> {
+    if (!t.alive()) return [];
+    return t.wc.mainFrame.framesInSubtree.map((f) => ({
+      frameId: f.frameToken,
+      url: f.url,
+      ...(f.parent ? { parentId: f.parent.frameToken } : {}),
+    }));
+  }
+
+  /**
+   * One request/reply round trip with a frame's engine preload. The preload
+   * runs the code in that frame's isolated world (cross-origin frames
+   * included) and answers from the same frame. A hung page cannot hang the
+   * caller: the request times out.
+   */
+  private execInFrameToken(
+    t: BrowserTab,
+    frame: Electron.WebFrameMain,
+    code: string,
+  ): Promise<unknown> {
+    installEngineReply();
+    if (!t.alive() || frame.isDestroyed()) return Promise.resolve(undefined);
+    const id = ++engineRequestSeq;
+    const frameToken = frame.frameToken;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        enginePending.delete(id);
+        resolve(undefined);
+      }, 15_000);
+      (timer as { unref?: () => void }).unref?.();
+      enginePending.set(id, { resolve, timer, frameToken });
+      try {
+        t.wc.sendToFrame([frame.processId, frame.routingId], ENGINE_EXEC_CHANNEL, { id, code });
+      } catch {
+        enginePending.delete(id);
+        clearTimeout(timer);
+        resolve(undefined);
+      }
+    });
+  }
+
+  /** Run code in a child frame's isolated world (cross-origin included). */
+  private async execInFrame(t: BrowserTab, frameId: string, code: string): Promise<unknown> {
+    const frame = this.frameById(t, frameId);
+    if (!frame) return undefined;
+    return this.execInFrameToken(t, frame, code);
+  }
+
+  /** Give a frame its ref band once, so refs from different frames cannot collide. */
+  private async ensureFrameRefBase(t: BrowserTab, frameId: string): Promise<void> {
+    if (!t.frameRefBase) t.frameRefBase = new Map();
+    let base = t.frameRefBase.get(frameId);
+    if (base === undefined) {
+      base = 100000 * ++t.frameSeq;
+      t.frameRefBase.set(frameId, base);
+    }
+    await this.execInFrame(t, frameId, `window.__piRefSeq = ${base}; 0`);
+  }
+
   /** ——— CDP communication ——— */
 
   /**
@@ -1429,19 +1704,33 @@ export class BrowserManager {
     params: Record<string, unknown> = {},
     timeoutMs = 30000,
   ): Promise<Record<string, unknown>> {
+    // Runtime.evaluate on the main frame needs no CDP: run it natively and
+    // keep the old result shape. This is where nearly every read/action used
+    // to attach a debugger. `returnByValue:false` callers want a remote
+    // object handle (upload's node resolution) and stay on CDP.
+    if (method === 'Runtime.evaluate' && !params.contextId && params.returnByValue !== false) {
+      const value = await this.exec(t, String(params.expression ?? ''));
+      return { result: { value } };
+    }
     if (!t.debuggerAttached) {
-      await this.connect(t.id);
+      // Name the command in the log: a lazy attach from an internal CDP call
+      // used to be anonymous, which hid who pulled a display tab into
+      // automation (see the display-tab warning in connect()).
+      await this.connect(t.id, `cdp:${method}`);
     }
     if (!t.debuggerAttached) {
       throw new Error('Debugger not attached');
     }
     // Wrap with timeout
-    return Promise.race([
+    const result = (await Promise.race([
       t.wc.debugger.sendCommand(method, params),
       new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error(`CDP command "${method}" timed out`)), timeoutMs),
       ),
-    ]) as Promise<Record<string, unknown>>;
+    ])) as Record<string, unknown>;
+    // Automation is alive — keep the session for as long as it is in use.
+    this.touchCdp(t);
+    return result;
   }
 
   /** ——— Core browser operations ——— */
@@ -1877,66 +2166,14 @@ export class BrowserManager {
     }
   }
 
-  private async listFrames(t: BrowserTab): Promise<Array<{ frameId: string; url: string; parentId?: string }>> {
-    const out: Array<{ frameId: string; url: string; parentId?: string }> = [];
-    try {
-      type Node = { frame: { id: string; url: string; parentId?: string }; childFrames?: Node[] };
-      const tree = await this.sendCommand(t, 'Page.getFrameTree');
-      const walk = (n: Node) => {
-        out.push({ frameId: n.frame.id, url: n.frame.url, parentId: n.frame.parentId });
-        for (const c of n.childFrames ?? []) walk(c);
-      };
-      const root = (tree as { frameTree?: Node })?.frameTree;
-      if (root) walk(root);
-    } catch {}
-    return out;
-  }
-
-  /** An isolated world in `frameId` with the helpers loaded, created once. */
-  private async frameContext(t: BrowserTab, frameId: string): Promise<number | null> {
-    if (!t.frameContexts) t.frameContexts = new Map();
-    if (!t.frameRefBase) t.frameRefBase = new Map();
-    const cached = t.frameContexts.get(frameId);
-    if (cached) return cached;
-    try {
-      const world = await this.sendCommand(t, 'Page.createIsolatedWorld', { frameId, worldName: 'pi-helpers' });
-      const ctx = (world as { executionContextId?: number })?.executionContextId;
-      if (!ctx) return null;
-      await this.sendCommand(t, 'Runtime.evaluate', {
-        expression: BROWSER_HELPERS_JS,
-        contextId: ctx,
-      });
-      // Refs from different documents must not collide — the model passes a
-      // bare [N] and the host routes it by number. Each frame gets a wide
-      // number band: a big main document can hand out refs past 999, which
-      // would otherwise land inside the next frame's range.
-      const base = 100000 * ++t.frameSeq;
-      await this.sendCommand(t, 'Runtime.evaluate', {
-        expression: `window.__piRefSeq = ${base};`,
-        contextId: ctx,
-      });
-      t.frameContexts.set(frameId, ctx);
-      t.frameRefBase.set(frameId, base);
-      return ctx;
-    } catch {
-      return null;
-    }
-  }
-
+  /**
+   * Run in a child frame's main world (via execInFrame). Refs from different
+   * documents must not collide — the model passes a bare [N] and the host
+   * routes it by number — so each frame gets a wide band (see
+   * ensureFrameRefBase). Frame state is dropped whenever any frame navigates.
+   */
   private async evaluateInFrame(t: BrowserTab, frameId: string, expression: string): Promise<unknown> {
-    const ctx = await this.frameContext(t, frameId);
-    if (!ctx) return undefined;
-    try {
-      const r = await this.sendCommand(t, 'Runtime.evaluate', {
-        expression,
-        contextId: ctx,
-        returnByValue: true,
-        awaitPromise: true,
-      });
-      return (r as { result?: { value?: unknown } })?.result?.value;
-    } catch {
-      return undefined;
-    }
+    return this.execInFrame(t, frameId, expression);
   }
 
   /** The frame a ref belongs to, when it belongs to a child frame. */
@@ -1960,13 +2197,9 @@ export class BrowserManager {
     const byRef = this.frameForSelector(t, selector);
     if (byRef !== null) return byRef;
     if (/^\[(\d+)\]$/.test(selector) || /^ref:\d+$/.test(selector)) return null; // stale ref
-    const frames = await this.listFrames(t);
+    const frames = this.listFrames(t);
     if (frames.length <= 1) return null;
-    let topOrigin = '';
-    try {
-      const u = await this.sendCommand(t, 'Runtime.evaluate', { expression: 'location.origin', returnByValue: true });
-      topOrigin = String((u as { result?: { value?: string } })?.result?.value ?? '');
-    } catch {}
+    const topOrigin = BrowserManager.originOf(t.wc.mainFrame.url || '');
     const hits: string[] = [];
     for (const f of frames) {
       if (!f.parentId) continue;
@@ -1983,7 +2216,7 @@ export class BrowserManager {
 
   /** Snapshot of every cross-origin child frame, appended to the main one. */
   private async crossOriginSnapshot(t: BrowserTab, topOrigin: string): Promise<string> {
-    const frames = await this.listFrames(t);
+    const frames = this.listFrames(t);
     if (frames.length <= 1) return '';
     if (!t.refFrames) t.refFrames = new Map();
     const parts: string[] = [];
@@ -1991,16 +2224,15 @@ export class BrowserManager {
       if (!f.parentId) continue;
       // Same-origin frames are already walked by piSnapshot via contentDocument.
       if (f.url && BrowserManager.originOf(f.url) === topOrigin) continue;
+      // Each frame's refs live in their own band, so [N] from the combined
+      // snapshot routes back to the document that issued it.
+      await this.ensureFrameRefBase(t, f.frameId);
       const text = await this.evaluateInFrame(t, f.frameId, 'window.piSnapshot ? window.piSnapshot() : ""');
       if (typeof text !== 'string' || !text.trim()) continue;
-      const refs = await this.evaluateInFrame(
-        t,
-        f.frameId,
-        'JSON.stringify(Array.prototype.map.call(document.querySelectorAll("[data-pi-ref]"), function(e){return e.getAttribute("data-pi-ref");}))',
-      );
-      try {
-        for (const ref of JSON.parse(String(refs ?? '[]')) as string[]) t.refFrames.set(ref, f.frameId);
-      } catch {}
+      // Every [N] this frame's snapshot printed belongs to this frame; map it
+      // so a ref routes back here. Parsing the rendered snapshot is more
+      // robust than a second RPC: the numbers ARE what the model will use.
+      for (const m of text.matchAll(/\[(\d+)\]/g)) t.refFrames.set(m[1], f.frameId);
       parts.push(`\n--- Frame (跨域 ${f.url.slice(0, 90)}) ---\n${text}`);
     }
     return parts.join('\n');
@@ -2321,6 +2553,10 @@ export class BrowserManager {
     const expr = `(async function(){
       var el = window.piResolveSelector(${JSON.stringify(selector)});
       if (!el || !window.piActionable) return { ok: true };
+      // Bring it on screen first: the hit test below asks elementFromPoint,
+      // which returns null for an off-screen element (a click on a
+      // below-fold control must scroll there anyway).
+      try { el.scrollIntoView({block:'center', inline:'center', behavior:'instant'}); } catch (e) {}
       return await window.piActionable(el, ${needHit});
     })()`;
     const started = Date.now();
@@ -2373,24 +2609,24 @@ export class BrowserManager {
    */
   private async typeText(t: BrowserTab, value: string): Promise<void> {
     const chars = Array.from(value);
-    if (chars.length > 120) {
-      await this.sendCommand(t, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'Unidentified' });
-      await this.sendCommand(t, 'Input.insertText', { text: value });
+    // Long values and non-ASCII (CJK, emoji) go through one insertText — the
+    // IME path. Per-character `char` events for those are not what a
+    // composition produces, and a paragraph is not worth hundreds of events.
+    // It is still Chromium's real input pipeline, which is what makes
+    // React/Vue see the change.
+    if (chars.length > 120 || /[^\x00-\x7F]/.test(value)) {
+      t.wc.insertText(value);
       return;
     }
     for (const ch of chars) {
       try {
-        await this.sendCommand(t, 'Input.dispatchKeyEvent', {
-          type: 'keyDown',
-          text: ch,
-          unmodifiedText: ch,
-          key: ch,
-        });
-        await this.sendCommand(t, 'Input.dispatchKeyEvent', { type: 'keyUp', key: ch });
+        // Native input events (no CDP) — the same path a physical keyboard
+        // takes, including keydown → char → keyup for fields that gate on it.
+        t.wc.sendInputEvent({ type: 'keyDown', keyCode: ch });
+        t.wc.sendInputEvent({ type: 'char', keyCode: ch });
+        t.wc.sendInputEvent({ type: 'keyUp', keyCode: ch });
       } catch {
-        // Fall back to a bulk insert for the rest — a failed single key must
-        // not lose the value.
-        await this.sendCommand(t, 'Input.insertText', { text: value });
+        t.wc.insertText(value);
         return;
       }
     }
@@ -2424,24 +2660,38 @@ export class BrowserManager {
       return { selector, clicked: false, error: errorMsg };
     }
 
-    const actionable = await this.waitActionable(t, selector, null, true);
+    // A hidden tab has no rendered surface: elementFromPoint returns null, so
+    // the hit test would always fail. Skip it there; the JS fallback below
+    // does not need a surface.
+    const actionable = await this.waitActionable(t, selector, null, this.surfaceReady(t));
     if (!actionable.ok) {
       return { selector, clicked: false, error: `"${selector}" 现在不可操作：${actionable.reason ?? '未知原因'}` };
     }
 
     const before = await this.probe(t);
-    const expr = this.buildExpression(`(function(){
-      var el = window.piResolveSelector(${JSON.stringify(selector)});
-      if (!el) return false;
-      el.scrollIntoView({block:'center', behavior:'instant'});
-      el.click();
-      return true;
-    })()`);
-    const result = await this.sendCommand(t, 'Runtime.evaluate', {
-      expression: expr,
-      returnByValue: true,
-    });
-    const clicked = (result?.result as { value?: boolean })?.value ?? false;
+    // Real pointer events first: trusted mousedown/mouseup/click, which is
+    // what a human produces. Fall back to a JS click only when the element
+    // has no usable box (0×0, detached, or a frame offset we cannot reach).
+    await this.setDialogPolicy(t.wc.mainFrame, dialog === 'accept');
+    const rect = await this.rectOf(t, selector, null);
+    let clicked = false;
+    if (rect && rect.width > 0 && rect.height > 0 && rect.absolute && this.surfaceReady(t)) {
+      this.nativeClickAt(t, rect.left + rect.width / 2, rect.top + rect.height / 2);
+      clicked = true;
+    } else {
+      const expr = this.buildExpression(`(function(){
+        var el = window.piResolveSelector(${JSON.stringify(selector)});
+        if (!el) return false;
+        el.scrollIntoView({block:'center', behavior:'instant'});
+        el.click();
+        return true;
+      })()`);
+      const result = await this.sendCommand(t, 'Runtime.evaluate', {
+        expression: expr,
+        returnByValue: true,
+      });
+      clicked = (result?.result as { value?: boolean })?.value ?? false;
+    }
     // Give the page a beat to render, then say what changed — that is the
     // question the model used to answer with an extra evaluate or screenshot.
     if (clicked) await new Promise((r) => setTimeout(r, 150));
@@ -2469,9 +2719,7 @@ export class BrowserManager {
     selector: string,
     frameId: string,
   ): Promise<{ selector: string; clicked: boolean; effect?: string; error?: string }> {
-    const ctx = await this.frameContext(t, frameId);
-    if (!ctx) return { selector, clicked: false, error: '无法进入该 iframe' };
-    const actionableFrame = await this.waitActionable(t, selector, frameId, true);
+    const actionableFrame = await this.waitActionable(t, selector, frameId, this.surfaceReady(t));
     if (!actionableFrame.ok) {
       return { selector, clicked: false, error: `"${selector}" 现在不可操作：${actionableFrame.reason ?? '未知原因'}` };
     }
@@ -2479,14 +2727,32 @@ export class BrowserManager {
       (await this.evaluateInFrame(t, frameId, '(document.body && document.body.innerText || "")')) ?? '',
     );
     let clicked = false;
-    try {
-      const r = await this.sendCommand(t, 'Runtime.evaluate', {
-        expression: `(function(){var el=window.piResolveSelector(${JSON.stringify(selector)});if(!el)return false;el.scrollIntoView({block:'center'});el.click();return true;})()`,
-        contextId: ctx,
-        returnByValue: true,
-      });
-      clicked = (r as { result?: { value?: boolean } })?.result?.value === true;
-    } catch {}
+    // A same-origin frame's offset up to the top viewport is reachable, so a
+    // trusted pointer click can be aimed at it. A cross-origin frame's
+    // position inside its parent is NOT exposed by Electron (no owner-element
+    // API), so that case keeps the in-frame JS click.
+    const frame = this.frameById(t, frameId);
+    const topOrigin = t.wc.mainFrame.origin;
+    const sameOrigin = !!frame && frame.origin !== 'null' && frame.origin === topOrigin;
+    await this.setDialogPolicy(frame, t.dialogPolicy === 'accept');
+    if (sameOrigin && this.surfaceReady(t)) {
+      const rect = await this.rectOf(t, selector, frameId);
+      if (rect && rect.width > 0 && rect.height > 0 && rect.absolute) {
+        this.nativeClickAt(t, rect.left + rect.width / 2, rect.top + rect.height / 2);
+        clicked = true;
+      }
+    }
+    if (!clicked) {
+      try {
+        clicked =
+          (await this.evaluateInFrame(
+            t,
+            frameId,
+            `(function(){var el=window.piResolveSelector(${JSON.stringify(selector)});` +
+              `if(!el)return false;el.scrollIntoView({block:'center'});el.click();return true;})()`,
+          )) === true;
+      } catch {}
+    }
     if (!clicked) return { selector, clicked: false, error: `Element not found: "${selector}"` };
     await new Promise((r) => setTimeout(r, 150));
     const after = String(
@@ -2508,8 +2774,6 @@ export class BrowserManager {
     value: string,
     frameId: string,
   ): Promise<{ selector: string; value: string; effect?: string; error?: string }> {
-    const ctx = await this.frameContext(t, frameId);
-    if (!ctx) return { selector, value, error: '无法进入该 iframe' };
     if (await this.isPasswordField(t, selector, frameId)) return PASSWORD_REFUSAL(selector);
     const actionableFillFrame = await this.waitActionable(t, selector, frameId, false);
     if (!actionableFillFrame.ok) {
@@ -2528,8 +2792,8 @@ export class BrowserManager {
     })()`;
     let focused = false;
     try {
-      const r = await this.sendCommand(t, 'Runtime.evaluate', { expression: focusExpr, contextId: ctx, returnByValue: true });
-      focused = ((r as { result?: { value?: { focused?: boolean } } })?.result?.value?.focused) === true;
+      const r = (await this.evaluateInFrame(t, frameId, focusExpr)) as { focused?: boolean } | undefined;
+      focused = r?.focused === true;
     } catch {}
     if (focused) {
       try {
@@ -2574,8 +2838,6 @@ export class BrowserManager {
     value: string,
     frameId: string,
   ): Promise<{ selector: string; value: string; selected: boolean; effect?: string; error?: string }> {
-    const ctx = await this.frameContext(t, frameId);
-    if (!ctx) return { selector, value, selected: false, error: '无法进入该 iframe' };
     const actionableSelectFrame = await this.waitActionable(t, selector, frameId, false);
     if (!actionableSelectFrame.ok) {
       return { selector, value, selected: false, error: `"${selector}" 现在不可选择：${actionableSelectFrame.reason ?? '未知原因'}` };
@@ -2595,8 +2857,7 @@ export class BrowserManager {
     })()`;
     let picked: { ok?: boolean; text?: string } | undefined;
     try {
-      const r = await this.sendCommand(t, 'Runtime.evaluate', { expression: expr, contextId: ctx, returnByValue: true });
-      picked = (r as { result?: { value?: { ok?: boolean; text?: string } } })?.result?.value;
+      picked = (await this.evaluateInFrame(t, frameId, expr)) as { ok?: boolean; text?: string } | undefined;
     } catch {}
     return {
       selector,
@@ -2740,7 +3001,7 @@ export class BrowserManager {
     const pt = (rectResult?.result as { value?: { x: number; y: number } })?.value;
     if (!pt) return { attached: false, files, error: `Cannot locate: "${selector}"` };
 
-    const actionableUpload = await this.waitActionable(t, selector, null, true);
+    const actionableUpload = await this.waitActionable(t, selector, null, this.surfaceReady(t));
     if (!actionableUpload.ok) {
       return {
         attached: false,
@@ -2914,12 +3175,98 @@ export class BrowserManager {
   }
 
   /**
+   * A point measured in the page's CSS pixels → the coordinates
+   * `webContents.sendInputEvent` expects (DIPs, so page zoom applies).
+   */
+  private inputPoint(t: BrowserTab, pt: { x: number; y: number }): { x: number; y: number } {
+    let zoom = 1;
+    try { zoom = t.wc.getZoomFactor(); } catch { /* destroyed */ }
+    return { x: Math.round(pt.x * zoom), y: Math.round(pt.y * zoom) };
+  }
+
+  /**
+   * Whether the view has a real painted surface. Native input (sendInputEvent)
+   * is routed relative to the view's bounds; a hidden 0×0 tab would swallow
+   * it, so those tabs take the JS fallback instead.
+   */
+  private surfaceReady(t: BrowserTab): boolean {
+    try {
+      const b = t.view.getBounds();
+      return b.width > 0 && b.height > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Element center in top-viewport CSS px, or null when it has no usable box. */
+  private async rectOf(
+    t: BrowserTab,
+    selector: string,
+    frameId: string | null,
+  ): Promise<{ left: number; top: number; width: number; height: number; absolute: boolean } | null> {
+    const expr = this.buildExpression(`(function(){
+      var el = window.piResolveSelector(${JSON.stringify(selector)});
+      if (!el) return null;
+      el.scrollIntoView({block:'center', behavior:'instant'});
+      var r = window.piAbsoluteRect(el);
+      var w = el.ownerDocument && el.ownerDocument.defaultView;
+      var absolute = true;
+      try {
+        while (w && w !== w.top) {
+          if (!w.frameElement) { absolute = false; break; }
+          w = w.parent;
+        }
+      } catch (e) { absolute = false; }
+      r.absolute = absolute;
+      return r;
+    })()`);
+    const value = frameId
+      ? await this.evaluateInFrame(t, frameId, expr)
+      : await this.exec(t, expr);
+    return value && typeof value === 'object'
+      ? (value as { left: number; top: number; width: number; height: number; absolute: boolean })
+      : null;
+  }
+
+  /**
+   * A real pointer click: mousedown/mouseup/click with isTrusted=true, the
+   * way a physical mouse produces them. JS `el.click()` fires only a
+   * synthetic click (no mousedown/up, isTrusted=false), which sites and bot
+   * checks can distinguish.
+   */
+  private nativeClickAt(t: BrowserTab, x: number, y: number): void {
+    const p = this.inputPoint(t, { x, y });
+    t.wc.sendInputEvent({ type: 'mouseMove', ...p });
+    t.wc.sendInputEvent({ type: 'mouseDown', ...p, button: 'left', clickCount: 1 });
+    t.wc.sendInputEvent({ type: 'mouseUp', ...p, button: 'left', clickCount: 1 });
+  }
+
+  /**
+   * The dialog guard lives in the page's OWN world, so its accept flag must be
+   * set there too — not in the isolated world the automation helpers use.
+   * WebFrameMain.executeJavaScript is the main-world channel from the host.
+   */
+  private async setDialogPolicy(
+    frame: Electron.WebFrameMain | null,
+    accept: boolean,
+  ): Promise<void> {
+    if (!frame || frame.isDestroyed()) return;
+    try {
+      await frame.executeJavaScript(
+        `try { window.__piDialogAccept = ${accept}; } catch (e) {} 0`,
+      );
+    } catch {
+      /* frame navigating */
+    }
+  }
+
+  /**
    * Hover an element with a real pointer move.
    *
    * Dispatching mouseover/mouseenter never triggers CSS :hover, so a menu
    * that only appears on hover used to stay closed and the model clicked a
-   * hidden item (which JS .click() happily fires). A CDP mouse move produces
-   * the genuine hover state every stylesheet and menu expects.
+   * hidden item (which JS .click() happily fires). A native mouse move goes
+   * through the same input pipeline as a physical pointer.
    */
   async hover(selector: string, tabId?: string): Promise<{ selector: string; hovered: boolean; error?: string }> {
     const t = this.requireTab(tabId);
@@ -2942,7 +3289,7 @@ export class BrowserManager {
     const pt = (rectResult?.result as { value?: { x: number; y: number } })?.value;
     if (!pt) return { selector, hovered: false, error: `Cannot locate: "${selector}"` };
 
-    await this.sendCommand(t, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y });
+    t.wc.sendInputEvent({ type: 'mouseMove', ...this.inputPoint(t, pt) });
     await new Promise((r) => setTimeout(r, 150));
     return { selector, hovered: true };
   }
@@ -3053,13 +3400,10 @@ export class BrowserManager {
       if (!rect) {
         return { selector, typed: text, matched: null, selected: false, error: `Cannot get rect for: "${selector}"` };
       }
+      const p = this.inputPoint(t, rect);
       for (let i = 0; i < 3; i++) {
-        await this.sendCommand(t, 'Input.dispatchMouseEvent', {
-          type: 'mousePressed', x: rect.x, y: rect.y, button: 'left', clickCount: i + 1,
-        });
-        await this.sendCommand(t, 'Input.dispatchMouseEvent', {
-          type: 'mouseReleased', x: rect.x, y: rect.y, button: 'left', clickCount: i + 1,
-        });
+        t.wc.sendInputEvent({ type: 'mouseDown', ...p, button: 'left', clickCount: i + 1 });
+        t.wc.sendInputEvent({ type: 'mouseUp', ...p, button: 'left', clickCount: i + 1 });
       }
     }
 
@@ -3385,55 +3729,21 @@ export class BrowserManager {
     const keyDef = BrowserManager.KEY_MAP[key];
 
     if (keyDef) {
-      // Special key — send keyDown + keyUp via CDP
-      const base: Record<string, unknown> = {
-        type: 'rawKeyDown',
-        key: keyDef.key,
-        code: keyDef.code,
-        windowsVirtualKeyCode: keyDef.windowsVirtualKeyCode,
-        nativeVirtualKeyCode: keyDef.nativeVirtualKeyCode,
-        isSystemKey: false,
-      };
-
-      await this.sendCommand(t, 'Input.dispatchKeyEvent', {
-        ...base,
-        type: 'rawKeyDown',
-      });
-
-      // For keys that produce characters (Enter, Space, Tab), also send a char event
-      if (['Enter', 'Tab', 'Space'].includes(key)) {
-        await this.sendCommand(t, 'Input.dispatchKeyEvent', {
-          ...base,
-          type: 'char',
-          text: key === 'Enter' ? '\r' : key === 'Tab' ? '\t' : ' ',
-          unmodifiedText: key === 'Enter' ? '\r' : key === 'Tab' ? '\t' : ' ',
-        });
-      }
-
-      await this.sendCommand(t, 'Input.dispatchKeyEvent', {
-        ...base,
-        type: 'keyUp',
-      });
+      // Native key events (no CDP). Electron takes the same key names the
+      // map already uses (Enter, ArrowDown, F5, …).
+      const keyCode = keyDef.key;
+      t.wc.sendInputEvent({ type: 'keyDown', keyCode });
+      // Keys that produce characters need the char event too, exactly like a
+      // physical keyboard.
+      const text = key === 'Enter' ? '\r' : key === 'Tab' ? '\t' : key === 'Space' ? ' ' : '';
+      if (text) t.wc.sendInputEvent({ type: 'char', keyCode: text });
+      t.wc.sendInputEvent({ type: 'keyUp', keyCode });
     } else {
-      // Regular character — use char event which triggers React onChange properly
-      await this.sendCommand(t, 'Input.dispatchKeyEvent', {
-        type: 'char',
-        key: key,
-        text: key,
-        unmodifiedText: key,
-      });
-
-      // Also send keyDown/keyUp pair for completeness
-      await this.sendCommand(t, 'Input.dispatchKeyEvent', {
-        type: 'rawKeyDown',
-        key: key,
-        windowsVirtualKeyCode: key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0,
-      });
-      await this.sendCommand(t, 'Input.dispatchKeyEvent', {
-        type: 'keyUp',
-        key: key,
-        windowsVirtualKeyCode: key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0,
-      });
+      // Regular character — keydown → char → keyup, the sequence React sees
+      // from a real keyboard.
+      t.wc.sendInputEvent({ type: 'keyDown', keyCode: key });
+      t.wc.sendInputEvent({ type: 'char', keyCode: key });
+      t.wc.sendInputEvent({ type: 'keyUp', keyCode: key });
     }
 
     return { key, pressed: true };
@@ -3533,26 +3843,11 @@ export class BrowserManager {
           });
           return { base64: (result?.data as string) ?? '' };
         } else {
-          // Viewport screenshot: capture at current zoom level.
-          // Do NOT reset zoom — the user wants to see exactly what they're viewing.
-          // Use Page.getLayoutMetrics for accurate viewport dimensions.
-          const layoutMetrics = await this.sendCommand(t, 'Page.getLayoutMetrics', {}) as Record<string, unknown>;
-          const cssViewport = layoutMetrics?.cssVisualViewport as Record<string, number> | undefined;
-          const vpWidth = cssViewport?.clientWidth ?? 0;
-          const vpHeight = cssViewport?.clientHeight ?? 0;
-
-          const result = await this.sendCommand(t, 'Page.captureScreenshot', {
-            format: 'png',
-            captureBeyondViewport: true,
-            clip: vpWidth > 0 && vpHeight > 0 ? {
-              x: 0,
-              y: 0,
-              width: Math.floor(vpWidth),
-              height: Math.floor(vpHeight),
-              scale: 1,
-            } : undefined,
-          });
-          return { base64: (result?.data as string) ?? '' };
+          // Viewport screenshot from the embedder's own compositor — no CDP.
+          // capturePage paints exactly what this tab shows, at its current
+          // zoom; the caller has borrowed a painted surface for it.
+          const img = await t.wc.capturePage();
+          return { base64: img.toPNG().toString('base64') };
         }
       } finally {
         // Restore zoom (only if we changed it for full-page)
@@ -3647,25 +3942,58 @@ export class BrowserManager {
     }
   }
 
-  /** Scroll the page. */
+  /** Scroll the page like a wheel over its centre; JS scroll as fallback. */
   async scroll(direction: 'up' | 'down', amount = 500, tabId?: string): Promise<{ direction: string; amount: number }> {
     const t = this.requireTab(tabId);
-    const dy = direction === 'down' ? amount : -amount;
-    await this.sendCommand(t, 'Runtime.evaluate', {
-      expression: `window.scrollBy(0, ${dy})`,
-      returnByValue: true,
-    });
+    const before = Number(await this.exec(t, 'window.scrollY')) || 0;
+    try {
+      const bounds = t.view.getBounds();
+      if (bounds.width > 0 && bounds.height > 0) {
+        // Electron's wheel delta is inverted relative to page scroll: -deltaY
+        // scrolls down (verified at deltaY -100 → scrollY +100).
+        t.wc.sendInputEvent({
+          type: 'mouseWheel',
+          x: Math.max(1, Math.floor(bounds.width / 2)),
+          y: Math.max(1, Math.floor(bounds.height / 2)),
+          deltaX: 0,
+          deltaY: direction === 'down' ? -amount : amount,
+          canScroll: true,
+        });
+      }
+    } catch {
+      /* view gone — the fallback below still reports honestly */
+    }
+    await new Promise((r) => setTimeout(r, 80));
+    const after = Number(await this.exec(t, 'window.scrollY')) || 0;
+    if (after === before) {
+      // Nothing under the pointer consumed the wheel (or the view is hidden);
+      // fall back to the deterministic document scroll.
+      await this.exec(t, `window.scrollBy(0, ${direction === 'down' ? amount : -amount}); 0`);
+    }
     return { direction, amount };
   }
 
-  /** Evaluate a JavaScript expression in the page. */
+  /**
+   * Evaluate a JavaScript expression in the page's main world — WITHOUT CDP.
+   *
+   * `webContents.executeJavaScript` needs no debugger session, so read-only
+   * work (translation, read-aloud, collection scraping, the selection popup)
+   * leaves the tab looking like a plain browser. Attaching CDP just to read a
+   * page is what anti-bot scripts notice: zhipin.com's devtools detector sees
+   * slowed console serialization and reloads the document in a loop. Automated
+   * actions that genuinely need CDP (click, screenshot, refs) still use it.
+   *
+   * Page exceptions and non-cloneable results resolve to `null`, matching the
+   * old Runtime.evaluate contract (which reported no value rather than failing).
+   */
   async evaluate(expression: string, tabId?: string): Promise<{ result: unknown }> {
     const t = this.requireTab(tabId);
-    const result = await this.sendCommand(t, 'Runtime.evaluate', {
-      expression,
-      returnByValue: true,
-    });
-    return { result: (result?.result as { value?: unknown })?.value };
+    try {
+      const result = await t.wc.executeJavaScript(expression);
+      return { result: result === undefined ? null : result };
+    } catch {
+      return { result: null };
+    }
   }
 
   /** ——— Events ——— */

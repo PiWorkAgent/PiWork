@@ -52,6 +52,10 @@ export default defineConfig({
           // Preload for plugin WebContentsViews — plugin panels are top-level
           // frames, so they need their own bridge (see src/preload/plugin-view.ts).
           'plugin-view': resolve(__dirname, 'src/preload/plugin-view.ts'),
+          // Preload for the embedded browser engine: page guards at document
+          // start (world 0) and isolated-world execution for automation
+          // (world 1001). Runs in every frame.
+          engine: resolve(__dirname, 'src/preload/engine.ts'),
         },
       },
     },

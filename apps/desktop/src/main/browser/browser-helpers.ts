@@ -6,7 +6,7 @@
  *   - piSnapshot(): Generates a concise tree of interactive elements with ref IDs
  *
  * Selector formats supported:
- *   - [N] or ref:N          → element with data-pi-ref="N" (from snapshot)
+ *   - [N] or ref:N          → element registered under ref N by a snapshot
  *   - role=button[name="X"] → ARIA role-based selector
  *   - text="X" or text=X    → element matching text content
  *   - tag:has-text("X")     → CSS element with text content match
@@ -154,15 +154,26 @@ export const BROWSER_HELPERS_JS = `
     if (!piIsVisible(el)) return { ok: false, reason: '元素不可见' };
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') return { ok: false, reason: '元素被禁用' };
     var r1 = el.getBoundingClientRect();
+    // Wait two animation frames to catch movement — but rAF never fires in a
+    // hidden tab, and an action on a background tab must not hang. The timer
+    // is always armed as the ceiling; rAF only makes the visible case faster.
     await new Promise(function(res) {
-      if (window.requestAnimationFrame) requestAnimationFrame(function() { requestAnimationFrame(res); });
-      else setTimeout(res, 32);
+      var done = false;
+      function finish() { if (done) return; done = true; res(); }
+      if (window.requestAnimationFrame && document.visibilityState !== 'hidden') {
+        requestAnimationFrame(function() { requestAnimationFrame(finish); });
+      }
+      setTimeout(finish, 100);
     });
     var r2 = el.getBoundingClientRect();
     if (Math.abs(r1.left - r2.left) > 1 || Math.abs(r1.top - r2.top) > 1) {
       return { ok: false, reason: '元素还在移动' };
     }
-    if (needHit) {
+    // A hidden document has no composited surface: elementFromPoint returns
+    // null there. That is not an overlap, so the hit test is meaningless on a
+    // background tab (which is also why native pointer clicks fall back to a
+    // JS click there).
+    if (needHit && document.visibilityState !== 'hidden') {
       // A point inside a shadow tree resolves to its host; that is not a
       // covering element, so skip the hit test there.
       var root = el.getRootNode ? el.getRootNode() : null;
@@ -182,8 +193,21 @@ export const BROWSER_HELPERS_JS = `
     return { ok: true };
   };
 
+  // Refs live in an in-memory table, NOT in DOM attributes: a page that can
+  // read/write the document must not be able to plant a ref or collide with
+  // one. The table is shared with same-origin frames through the top window
+  // when the same world exists there; cross-origin frames get their own table
+  // (their refs use a separate number band — see ensureFrameRefBase).
+  window.__piRefs = (function () {
+    try {
+      var topWin = window.top;
+      if (topWin && topWin !== window && topWin.__piRefs) return topWin.__piRefs;
+    } catch (e) {}
+    return { byEl: new WeakMap(), byId: new Map(), list: [] };
+  })();
   window.piStableRef = function(el) {
-    var existing = el.getAttribute('data-pi-ref');
+    var store = window.__piRefs;
+    var existing = store.byEl.get(el);
     if (existing) return existing;
     // The counter lives on the top window so same-origin frames share it. A
     // cross-origin top window THROWS on both read and write, so the whole
@@ -199,8 +223,16 @@ export const BROWSER_HELPERS_JS = `
       seq = (window.__piRefSeq || 0) + 1;
       window.__piRefSeq = seq;
     }
-    el.setAttribute('data-pi-ref', String(seq));
-    return String(seq);
+    var ref = String(seq);
+    store.byEl.set(el, ref);
+    store.byId.set(ref, el);
+    store.list.push(ref);
+    return ref;
+  };
+  // Refs handed out in this world. crossOriginSnapshot uses it to map a
+  // frame's refs back to that frame without touching the DOM.
+  window.piRefList = function() {
+    return window.__piRefs ? window.__piRefs.list.slice() : [];
   };
 
   // ── Selector resolver ──
@@ -222,23 +254,15 @@ export const BROWSER_HELPERS_JS = `
       return null;
     }
 
-    // 1. Ref-based: [N] or ref:N
+    // 1. Ref-based: [N] or ref:N — resolved ONLY through the in-memory table
+    // filled by a snapshot. The DOM never carries refs, so a page cannot
+    // plant one or redirect an existing ref to another element.
     var refMatch = selector.match(/^(?:\\[(\\d+)\\]|ref:(\\d+))$/);
     if (refMatch) {
       var refNum = refMatch[1] || refMatch[2];
-      // Refs are handed out across the whole page, so the element may live in
-      // a frame or a shadow root rather than the top document.
-      var refDocs = window.piAllDocs();
-      for (var rd = 0; rd < refDocs.length; rd++) {
-        var refEl = refDocs[rd].querySelector('[data-pi-ref="' + refNum + '"]');
-        if (refEl) return refEl;
-      }
-      var refShadow = window.piShadowRoots();
-      for (var rs = 0; rs < refShadow.length; rs++) {
-        var shadowEl = refShadow[rs].querySelector('[data-pi-ref="' + refNum + '"]');
-        if (shadowEl) return shadowEl;
-      }
-      return null;
+      var store = window.__piRefs;
+      var refEl = store && store.byId ? store.byId.get(refNum) : null;
+      return refEl && refEl.isConnected ? refEl : null;
     }
 
     // 2. role= selector: role=button or role=button[name="Submit"]

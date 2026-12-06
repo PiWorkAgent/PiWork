@@ -946,15 +946,26 @@ export class CapabilityHub {
       if (!target) throw new Error('browser capability unavailable (no window)');
       return target;
     };
-    // Automation capabilities go through bm(): it lazily attaches the CDP
-    // debugger. `reason` names the capability so BrowserManager can point at
-    // whoever pulled a display tab into automation (anti-bot pages notice).
+    // Only the two CDP-bound operations still go through bm(): file upload
+    // (Chromium's file-chooser interception) and full-page screenshots
+    // (captureBeyondViewport). Everything else — evaluation, snapshots,
+    // clicks, fills, frames, viewport screenshots — runs on Electron's native
+    // APIs and never attaches a debugger (see BrowserManager.exec et al).
+    // `reason` still names the caller in the display-tab warning.
     const bm = async (params: Record<string, unknown> = {}, reason?: string) => {
       const { manager } = targetOf(params);
-      // The legacy flow connected CDP from the preview panel mount; plugin
-      // panels may not be open yet, so ensure the debugger is attached.
-      if (!manager.isConnected()) {
-        await manager.connect(undefined, reason).catch(() => {});
+      const tabId = tabIdOf(params);
+      // Attach to the tab THIS call operates on. The old
+      // `connect(undefined)` attached to the manager's active tab even when
+      // the caller named a different one — which put a debugger on whatever
+      // page the user was looking at (usually the visible tab) while
+      // automation worked elsewhere. Anti-bot pages (zhipin.com) treat that
+      // debugger as "DevTools open" and reload themselves in a loop, so a
+      // background call could break the page the user was reading.
+      // A stale/unknown tabId is left alone: the operation reports it, and
+      // there is no tab to attach to.
+      if (!manager.isConnected(tabId) && (!tabId || manager.knowsTab(tabId))) {
+        await manager.connect(tabId, reason).catch(() => {});
       }
       return manager;
     };
@@ -966,16 +977,16 @@ export class CapabilityHub {
       handler: async ({ params }) => {
         const url = String(params.url ?? '');
         if (!url) throw new Error('missing url');
-        const manager = await bm(params, 'browser.navigate');
-        const result = await manager.navigate(url, undefined, tabIdOf(params));
-        return result;
+        // Analysis (wait, snapshot, page classification) is native now, so an
+        // agent navigation no longer needs a debugger either.
+        return displayManagerOf(params).navigate(url, undefined, tabIdOf(params));
       },
     });
     // Panel address-bar navigation: load for display only — no CDP attach, no
     // helper injection (see BrowserManager.openUrl). The AI's browser.navigate
-    // above keeps the full CDP analysis path. Two callers, two capabilities:
-    // the panel and the agent both end up here as one plugin id, so the split
-    // has to be at the capability the plugin calls.
+    // above adds page analysis, but both paths are debugger-free. Two callers,
+    // two capabilities: the panel and the agent both end up here as one plugin
+    // id, so the split has to be at the capability the plugin calls.
     this.capabilities.set('browser.openUrl', {
       permission: 'browser',
       handler: async ({ params }) => {
@@ -1026,7 +1037,8 @@ export class CapabilityHub {
     this.capabilities.set('browser.getState', {
       permission: 'browser',
       handler: async ({ params }) => {
-        const manager = await bm(params, 'browser.getState');
+        // Snapshot + URL are native reads; no debugger needed.
+        const manager = displayManagerOf(params);
         const state = await manager.getUrl(tabIdOf(params));
         // The interactive-element snapshot is what makes the page actionable —
         // without it the agent has a URL but no idea what to click. Failure to
@@ -1037,8 +1049,15 @@ export class CapabilityHub {
     });
     this.capabilities.set('browser.screenshot', {
       permission: 'browser',
-      handler: async ({ params }) =>
-        (await bm(params, 'browser.screenshot')).screenshot({ fullPage: params?.fullPage === true }, tabIdOf(params)),
+      handler: async ({ params }) => {
+        const fullPage = params?.fullPage === true;
+        // Viewport capture uses capturePage (native). Only the full-page
+        // capture beyond the viewport still needs CDP's Page.captureScreenshot.
+        const manager = fullPage
+          ? await bm(params, 'browser.screenshot')
+          : displayManagerOf(params);
+        return manager.screenshot({ fullPage }, tabIdOf(params));
+      },
     });
     this.capabilities.set('browser.click', {
       permission: 'browser',
@@ -1052,13 +1071,13 @@ export class CapabilityHub {
         // where the user says yes.
         const fallback =
           sessionId && this.getPermissionMode?.(sessionId) === 'full' ? 'accept' : 'dismiss';
-        return (await bm(params, 'browser.click')).click(String(params.selector ?? ''), tabIdOf(params), explicit ?? fallback);
+        return displayManagerOf(params).click(String(params.selector ?? ''), tabIdOf(params), explicit ?? fallback);
       },
     });
     this.capabilities.set('browser.describe', {
       permission: 'browser',
       handler: async ({ params }) =>
-        (await bm(params, 'browser.describe')).describe(String(params.selector ?? ''), tabIdOf(params)),
+        displayManagerOf(params).describe(String(params.selector ?? ''), tabIdOf(params)),
     });
     this.capabilities.set('browser.upload', {
       permission: 'browser',
@@ -1072,25 +1091,32 @@ export class CapabilityHub {
     this.capabilities.set('browser.getText', {
       permission: 'browser',
       handler: async ({ params }) =>
-        (await bm(params, 'browser.getText')).getText(params.selector ? String(params.selector) : undefined, tabIdOf(params)),
+        displayManagerOf(params).getText(params.selector ? String(params.selector) : undefined, tabIdOf(params)),
     });
     this.capabilities.set('browser.evaluate', {
       permission: 'browser',
-      handler: async ({ params }) => (await bm(params, 'browser.evaluate')).evaluate(String(params.expression ?? ''), tabIdOf(params)),
+      // Read-only evaluation runs through webContents.executeJavaScript, not
+      // CDP (see BrowserManager.evaluate): translation, read-aloud, collection
+      // scraping and the selection poll all read pages constantly, and a
+      // debugger session attached just for that is what anti-bot pages
+      // (zhipin.com) detect and reload themselves over. Actions that need CDP
+      // (click/fill/screenshot/refs) still attach it — and detach when idle.
+      handler: async ({ params }) =>
+        displayManagerOf(params).evaluate(String(params.expression ?? ''), tabIdOf(params)),
     });
     this.capabilities.set('browser.fill', {
       permission: 'browser',
       handler: async ({ params }) =>
-        (await bm(params, 'browser.fill')).fill(String(params.selector ?? ''), String(params.value ?? ''), tabIdOf(params)),
+        displayManagerOf(params).fill(String(params.selector ?? ''), String(params.value ?? ''), tabIdOf(params)),
     });
     this.capabilities.set('browser.hover', {
       permission: 'browser',
-      handler: async ({ params }) => (await bm(params, 'browser.hover')).hover(String(params.selector ?? ''), tabIdOf(params)),
+      handler: async ({ params }) => displayManagerOf(params).hover(String(params.selector ?? ''), tabIdOf(params)),
     });
     this.capabilities.set('browser.select', {
       permission: 'browser',
       handler: async ({ params }) =>
-        (await bm(params, 'browser.select')).selectOption(String(params.selector ?? ''), String(params.value ?? ''), tabIdOf(params)),
+        displayManagerOf(params).selectOption(String(params.selector ?? ''), String(params.value ?? ''), tabIdOf(params)),
     });
     this.capabilities.set('browser.scroll', {
       permission: 'browser',
@@ -1098,13 +1124,13 @@ export class CapabilityHub {
         const direction = params.direction === 'up' ? 'up' : 'down';
         const amount = typeof params.amount === 'number' ? params.amount : undefined;
         return amount !== undefined
-          ? (await bm(params, 'browser.scroll')).scroll(direction, amount, tabIdOf(params))
-          : (await bm(params, 'browser.scroll')).scroll(direction, 500, tabIdOf(params));
+          ? displayManagerOf(params).scroll(direction, amount, tabIdOf(params))
+          : displayManagerOf(params).scroll(direction, 500, tabIdOf(params));
       },
     });
     this.capabilities.set('browser.find', {
       permission: 'browser',
-      handler: async ({ params }) => (await bm(params, 'browser.find')).find(String(params.query ?? ''), tabIdOf(params)),
+      handler: async ({ params }) => displayManagerOf(params).find(String(params.query ?? ''), tabIdOf(params)),
     });
     this.capabilities.set('browser.walk', {
       permission: 'browser',
@@ -1114,8 +1140,8 @@ export class CapabilityHub {
         }
         const maxSteps = typeof params.maxSteps === 'number' ? params.maxSteps : undefined;
         return maxSteps !== undefined
-          ? (await bm(params, 'browser.walk')).walk(String(params.goal ?? ''), this.vlmAnalyzer, maxSteps, tabIdOf(params))
-          : (await bm(params, 'browser.walk')).walk(String(params.goal ?? ''), this.vlmAnalyzer, 5, tabIdOf(params));
+          ? displayManagerOf(params).walk(String(params.goal ?? ''), this.vlmAnalyzer, maxSteps, tabIdOf(params))
+          : displayManagerOf(params).walk(String(params.goal ?? ''), this.vlmAnalyzer, 5, tabIdOf(params));
       },
     });
     // ── tab management: the conversation-scoped view of the engine ──
