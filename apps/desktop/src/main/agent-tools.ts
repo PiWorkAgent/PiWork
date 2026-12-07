@@ -29,6 +29,16 @@ import {
   type PanelSnapshotTab,
   type TodoSnapshot,
   type TodoStatus,
+  type UiActRequest,
+  type UiActResult,
+  type UiActTargetInfo,
+  type UiCommand,
+  type UiCommandResult,
+  type UiObserveRequest,
+  type UiObserveResult,
+  type UiStateSnapshot,
+  isUiMutatingAction,
+  UI_MUTATING_ACTIONS,
 } from '@pi/types';
 import { formatAuditText } from '@pi/sdk-wrapper';
 import type { FileIndexService } from './file-index/index';
@@ -93,6 +103,33 @@ export interface HostAgentToolDeps {
    * state as unavailable instead of failing the turn.
    */
   readPanelSnapshot?: (sessionId: string | undefined) => Promise<PanelSnapshot | null>;
+  /**
+   * Drive the shell UI. Resolves the window that shows the calling
+   * conversation; a missing resolver (tests, the web build) makes the ui_*
+   * tools report the window as unavailable instead of failing the turn.
+   */
+  runUiCommand?: (
+    sessionId: string | undefined,
+    command: UiCommand,
+    timeoutMs?: number,
+  ) => Promise<UiCommandResult>;
+  /**
+   * Observe a target through the accessibility tree (shell or plugin page).
+   * Absent in tests and the web build.
+   */
+  observeUi?: (
+    sessionId: string | undefined,
+    request: UiObserveRequest,
+  ) => Promise<UiObserveResult>;
+  /**
+   * Act on a target with real browser input. The callback is the host's
+   * confirmation gate for destructive names / password fields.
+   */
+  actUi?: (
+    sessionId: string | undefined,
+    request: UiActRequest,
+    confirm?: (info: UiActTargetInfo) => Promise<boolean>,
+  ) => Promise<UiActResult>;
   /** Workspace file map. Absent in tests and the web build. */
   fileIndex?: FileIndexService;
 }
@@ -190,6 +227,7 @@ export function createHostAgentTools(deps: HostAgentToolDeps): AgentCustomTool[]
         };
       },
     },
+    ...createUiTools(deps),
     ...(deps.fileIndex
       ? [createWorkspaceSearchTool(deps.fileIndex, deps), createWorkspaceMapTool(deps.fileIndex, deps)]
       : []),
@@ -498,6 +536,595 @@ function formatPanelSnapshot(snapshot: PanelSnapshot): string {
     lines.push('（右栏当前是收起的；标签仍然算打开。）');
   }
   return lines.join('\n') + away;
+}
+
+// ── ui_state / ui_control / ui_observe / ui_act ─────────────────────────
+
+const UI_STATE_TOOL = 'ui_state';
+const UI_CONTROL_TOOL = 'ui_control';
+const UI_OBSERVE_TOOL = 'ui_observe';
+const UI_ACT_TOOL = 'ui_act';
+
+/** Words that make an action consequential enough to confirm first. */
+const DANGEROUS_ACTION_NAME =
+  /删除|卸载|退出|格式化|清除|重置|清空|注销|delete|remove|uninstall|quit|reset|clear|erase|logout/i;
+/** Names that suggest a credential even when DOM attributes are unavailable. */
+const CREDENTIAL_NAME = /password|passwd|api.?key|secret|token|密钥|口令|令牌/i;
+
+function createUiTools(deps: HostAgentToolDeps): AgentCustomTool[] {
+  return [
+    createUiStateTool(deps),
+    createUiControlTool(deps),
+    createUiObserveTool(deps),
+    createUiActTool(deps),
+  ];
+}
+
+function createUiStateTool(deps: HostAgentToolDeps): AgentCustomTool {
+  return {
+    name: UI_STATE_TOOL,
+    label: UI_STATE_TOOL,
+    readOnly: true,
+    description:
+      'Read what the desktop client currently shows: active workspace and conversation, which columns are open, ' +
+      'the settings dialog, theme/font/language, permission mode, default model, open right-column tabs, and the ' +
+      'workspace/session lists. Call it before ui_control when you need to know the current state, and after a ' +
+      'command to verify what actually happened.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    execute: async (toolCallId) => {
+      const sessionId = sessionForToolCall(toolCallId);
+      if (!deps.runUiCommand) {
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: 'UI 状态不可用：当前环境没有可操作的窗口（web 构建或无窗口）。',
+            },
+          ],
+          details: { available: false },
+        };
+      }
+      const result = await deps.runUiCommand(sessionId, { action: 'state.get' });
+      if (!result.ok || !result.state) {
+        throw new Error(result.error ?? '读取 UI 状态失败');
+      }
+      return {
+        content: [{ type: 'text' as const, text: formatUiState(result.state) }],
+        details: { available: true, sessionId, state: result.state },
+      };
+    },
+  };
+}
+
+function createUiControlTool(deps: HostAgentToolDeps): AgentCustomTool {
+  return {
+    name: UI_CONTROL_TOOL,
+    label: UI_CONTROL_TOOL,
+    // Two UI commands in one batch would race each other's clicks; the renderer
+    // drives one visible action sequence at a time.
+    executionMode: 'sequential',
+    description:
+      'Drive the desktop client like a person would: open/close settings, switch its page, change theme/font/' +
+      'language/permission mode/default model/tool and skill switches, switch workspace or conversation, ' +
+      'create/rename/clear/delete a conversation, open/focus/close/split a right-column panel tab, open a file, ' +
+      'or open a new window. The renderer clicks the real control, so the change is visible on screen. ' +
+      'Available actions: ' +
+      UI_MUTATING_ACTIONS.join(', ') +
+      '. Put the action\'s fields in `params` (e.g. {"action":"settings.open","params":{"section":"models"}}). ' +
+      'Use ui_state to see the current state before acting. For a control this list does not cover, use ' +
+      'ui_observe + ui_act instead of guessing.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: [...UI_MUTATING_ACTIONS],
+          description: 'What to do.',
+        },
+        params: {
+          type: 'object',
+          description:
+            'Fields for the action: settings.open → {section}; layout.set → {sidebarOpen,rightPanelOpen,' +
+            'centerPanelOpen,chatRightOfPanels,leftPanelWidth,rightPanelWidth,compactMode}; settings.set → ' +
+            '{theme,fontScale,language,permissionMode,defaultModelId,defaultThinkLevel,tool:{name,enabled},' +
+            'skill:{id,enabled}}; workspace.switch → {workspaceId}; workspace.create → {path}; session.switch/' +
+            'rename/clear/delete → {sessionId[,title]}; panel.open → {panelId,params?,focus?}; panel.close → ' +
+            '{panelId?|tabKey?}; panel.focus/split → {tabKey}; file.open → {path}.',
+          additionalProperties: true,
+        },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    execute: async (toolCallId, params, signal) => {
+      const sessionId = sessionForToolCall(toolCallId);
+      if (!deps.runUiCommand) {
+        throw new Error('UI 控制不可用：当前环境没有可操作的窗口。');
+      }
+      const rawAction = typeof params.action === 'string' ? params.action : '';
+      if (!isUiMutatingAction(rawAction)) {
+        throw new Error(`ui_control: 不支持的动作「${rawAction}」。`);
+      }
+      const fields: Record<string, unknown> =
+        params.params && typeof params.params === 'object'
+          ? { ...(params.params as Record<string, unknown>) }
+          : {};
+      // Be forgiving about placement: a model that puts the action's fields at
+      // the top level instead of inside `params` still gets the call executed.
+      for (const [key, value] of Object.entries(params)) {
+        if (key !== 'action' && key !== 'params') fields[key] = value;
+      }
+      const command = buildUiCommand(rawAction, fields);
+
+      const question = questionForCommand(command);
+      if (question && !(await askConfirm(deps, sessionId, toolCallId, signal, question))) {
+        throw new Error('用户取消了这个操作。');
+      }
+
+      const result = await deps.runUiCommand(sessionId, command);
+      if (!result.ok) throw new Error(result.error ?? 'UI 操作失败');
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: formatUiResult(command, result),
+          },
+        ],
+        details: { sessionId, command, result },
+      };
+    },
+  };
+}
+
+function createUiObserveTool(deps: HostAgentToolDeps): AgentCustomTool {
+  return {
+    name: UI_OBSERVE_TOOL,
+    label: UI_OBSERVE_TOOL,
+    readOnly: true,
+    description:
+      'Read the UI as an accessibility tree: every button, tab, field, menu item and dialog with its role, ' +
+      'name, value and state, plus a stable ref. Call it before ui_act, and after an action that changed the ' +
+      'screen. Target "shell" is the app window (settings dialog, sidebar, title bar, tab strip); a right-column ' +
+      'panel tab key (from ui_state.panels) is that plugin page. The browser panel\'s web page is NOT a target — ' +
+      'use browser_* for it.',
+    parameters: {
+      type: 'object',
+      properties: {
+        target: {
+          type: 'string',
+          description: '"shell" for the app window, or a right-column tab key such as "plugin:com.pi.tasks:items".',
+        },
+        scope: {
+          type: 'string',
+          description: 'Optional CSS selector restricting the observation to one subtree (e.g. a dialog).',
+        },
+        interactiveOnly: {
+          type: 'boolean',
+          description: 'Default true. Set false to include static text as well.',
+        },
+        maxNodes: {
+          type: 'number',
+          description: 'Maximum nodes in the tree; default 200, clamped 20–400.',
+        },
+        includeScreenshot: {
+          type: 'boolean',
+          description: 'Attach a screenshot of the target (vision models only; shell shots omit native panels).',
+        },
+      },
+      required: ['target'],
+      additionalProperties: false,
+    },
+    execute: async (toolCallId, params) => {
+      const sessionId = sessionForToolCall(toolCallId);
+      if (!deps.observeUi) throw new Error('UI 观察不可用：当前环境没有可操作的窗口。');
+      const targetRaw = typeof params.target === 'string' ? params.target.trim() : '';
+      if (!targetRaw) throw new Error('ui_observe: 缺少 target。');
+      const request: UiObserveRequest = {
+        target: targetRaw === 'shell' ? 'shell' : { panelTabKey: targetRaw },
+        ...(typeof params.scope === 'string' && params.scope ? { scope: params.scope } : {}),
+        ...(params.interactiveOnly === false ? { interactiveOnly: false } : {}),
+        ...(typeof params.maxNodes === 'number' && Number.isFinite(params.maxNodes)
+          ? { maxNodes: params.maxNodes }
+          : {}),
+        ...(params.includeScreenshot === true ? { includeScreenshot: true } : {}),
+      };
+      const result = await deps.observeUi(sessionId, request);
+      if (!result.ok) throw new Error(result.error ?? '观察失败');
+      const header = [
+        `目标：${result.target}${result.title ? `（${result.title}）` : ''}`,
+        result.url ? `URL：${result.url}` : '',
+        result.visible ? '' : '⚠️ 该面板当前不在屏幕上（被收起/遮挡）；操作仍会生效，但用户看不到。',
+        result.truncated ? '（树已截断；可以用 scope 或 maxNodes 缩小范围）' : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const content: Array<
+        { type: 'text'; text: string } | { type: 'image'; data: string; mimeType?: string }
+      > = [{ type: 'text', text: `${header}\n\n${result.tree}` }];
+      if (result.screenshot) {
+        content.push({
+          type: 'image',
+          data: result.screenshot.data,
+          mimeType: 'image/png',
+        });
+      }
+      return {
+        content,
+        details: { sessionId, request, result },
+      };
+    },
+  };
+}
+
+function createUiActTool(deps: HostAgentToolDeps): AgentCustomTool {
+  return {
+    name: UI_ACT_TOOL,
+    label: UI_ACT_TOOL,
+    executionMode: 'sequential',
+    description:
+      'Act on one element from ui_observe with real browser input: click, type, press a key, hover, or scroll. ' +
+      'Reference the element by its ref (or by role + name). The page receives the same mouse/keyboard events a ' +
+      'person would produce, so hover/active/menu/dialog effects are visible; a brief outline marks the element ' +
+      'first. Destructive names and password fields ask for confirmation. The result lists what changed.',
+    parameters: {
+      type: 'object',
+      properties: {
+        target: {
+          type: 'string',
+          description: '"shell" or the right-column tab key that was observed.',
+        },
+        action: {
+          type: 'string',
+          enum: ['click', 'type', 'press', 'hover', 'scroll'],
+          description: 'What to do to the element.',
+        },
+        ref: {
+          type: 'string',
+          description: 'Ref from the latest ui_observe (e.g. "e12"). Preferred.',
+        },
+        role: {
+          type: 'string',
+          description: 'Alternative to ref: accessible role (button, tab, textbox...).',
+        },
+        name: {
+          type: 'string',
+          description: 'Alternative to ref: accessible name/visible text fragment.',
+        },
+        text: { type: 'string', description: 'Text to type (type).' },
+        key: { type: 'string', description: 'Key to press, e.g. Enter, Escape, Tab (press).' },
+        modifiers: {
+          type: 'array',
+          items: { type: 'string', enum: ['meta', 'ctrl', 'shift', 'alt'] },
+          description: 'Modifier keys for press (e.g. ["ctrl"]).',
+        },
+        amount: {
+          type: 'number',
+          description: 'Scroll distance in CSS px; positive = down. Default 400.',
+        },
+        replace: {
+          type: 'boolean',
+          description: 'type: replace the current value (default true). Set false to append.',
+        },
+      },
+      required: ['target', 'action'],
+      additionalProperties: false,
+    },
+    execute: async (toolCallId, params, signal) => {
+      const sessionId = sessionForToolCall(toolCallId);
+      if (!deps.actUi) throw new Error('UI 操作不可用：当前环境没有可操作的窗口。');
+
+      const targetRaw = typeof params.target === 'string' ? params.target.trim() : '';
+      if (!targetRaw) throw new Error('ui_act: 缺少 target。');
+      const action = params.action;
+      if (
+        action !== 'click' &&
+        action !== 'type' &&
+        action !== 'press' &&
+        action !== 'hover' &&
+        action !== 'scroll'
+      ) {
+        throw new Error(`ui_act: 不支持的动作「${String(action)}」。`);
+      }
+      if (action === 'type' && typeof params.text !== 'string') {
+        throw new Error('ui_act: type 需要 text。');
+      }
+      if (action === 'press' && (typeof params.key !== 'string' || !params.key)) {
+        throw new Error('ui_act: press 需要 key。');
+      }
+
+      const request: UiActRequest = {
+        target: targetRaw === 'shell' ? 'shell' : { panelTabKey: targetRaw },
+        action,
+        ...(typeof params.ref === 'string' && params.ref ? { ref: params.ref } : {}),
+        ...(typeof params.role === 'string' && params.role ? { role: params.role } : {}),
+        ...(typeof params.name === 'string' && params.name ? { name: params.name } : {}),
+        ...(typeof params.text === 'string' ? { text: params.text } : {}),
+        ...(typeof params.key === 'string' ? { key: params.key } : {}),
+        ...(Array.isArray(params.modifiers)
+          ? {
+              modifiers: (params.modifiers as unknown[]).filter(
+                (modifier): modifier is 'meta' | 'ctrl' | 'shift' | 'alt' =>
+                  modifier === 'meta' ||
+                  modifier === 'ctrl' ||
+                  modifier === 'shift' ||
+                  modifier === 'alt',
+              ),
+            }
+          : {}),
+        ...(typeof params.amount === 'number' && Number.isFinite(params.amount)
+          ? { amount: params.amount }
+          : {}),
+        ...(params.replace === false ? { replace: false } : {}),
+      };
+
+      const confirm = async (info: UiActTargetInfo): Promise<boolean> => {
+        const password = info.attributes?.type === 'password' || CREDENTIAL_NAME.test(info.name);
+        if (password) {
+          return askConfirm(
+            deps,
+            sessionId,
+            toolCallId,
+            signal,
+            `要往密码/密钥输入框「${info.name || info.role}」里输入内容吗？`,
+          );
+        }
+        if (DANGEROUS_ACTION_NAME.test(info.name)) {
+          return askConfirm(
+            deps,
+            sessionId,
+            toolCallId,
+            signal,
+            `要操作「${info.name}」吗？这个元素看起来会删除或卸载内容。`,
+          );
+        }
+        return true;
+      };
+
+      const result = await deps.actUi(sessionId, request, confirm);
+      if (!result.ok) throw new Error(result.error ?? 'UI 操作失败');
+      const lines = [
+        result.summary ?? '完成',
+        ...(result.changes ?? []).map((change) => `· ${change}`),
+        ...(result.warning ? [`⚠️ ${result.warning}`] : []),
+        ...(result.visible === false ? ['⚠️ 该面板当前不可见，用户看不到这次操作。'] : []),
+      ];
+      return {
+        content: [{ type: 'text' as const, text: lines.join('\n') }],
+        details: { sessionId, request, result },
+      };
+    },
+  };
+}
+
+/** Build a typed command from the model's `params`, failing on missing fields. */
+function buildUiCommand(action: string, p: Record<string, unknown>): UiCommand {
+  const str = (key: string): string => {
+    const value = p[key];
+    if (typeof value !== 'string' || !value.trim()) throw new Error(`ui_control: 缺少参数 ${key}`);
+    return value;
+  };
+  const optStr = (key: string): string | undefined => {
+    const value = p[key];
+    return typeof value === 'string' && value.trim() ? value : undefined;
+  };
+  const optBool = (key: string): boolean | undefined =>
+    p[key] === undefined ? undefined : p[key] === true;
+  const optNum = (key: string): number | undefined => {
+    const value = p[key];
+    return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  };
+  const optObj = (key: string): Record<string, unknown> | undefined =>
+    p[key] && typeof p[key] === 'object' ? (p[key] as Record<string, unknown>) : undefined;
+
+  switch (action) {
+    case 'layout.set': {
+      const command = {
+        action,
+        sidebarOpen: optBool('sidebarOpen'),
+        rightPanelOpen: optBool('rightPanelOpen'),
+        centerPanelOpen: optBool('centerPanelOpen'),
+        chatRightOfPanels: optBool('chatRightOfPanels'),
+        leftPanelWidth: optNum('leftPanelWidth'),
+        rightPanelWidth: optNum('rightPanelWidth'),
+        compactMode: optBool('compactMode'),
+      };
+      if (Object.values(command).every((value) => value === undefined)) {
+        throw new Error('ui_control: layout.set 至少需要一个字段。');
+      }
+      return command as UiCommand;
+    }
+    case 'settings.open': {
+      const section = optStr('section');
+      const known = [
+        'general',
+        'models',
+        'context',
+        'storage',
+        'voice',
+        'tools',
+        'skills',
+        'mcp',
+        'about',
+      ];
+      if (section && !known.includes(section)) {
+        throw new Error(`ui_control: 未知设置页「${section}」。`);
+      }
+      return { action, section } as UiCommand;
+    }
+    case 'settings.close':
+      return { action } as UiCommand;
+    case 'settings.set': {
+      const command: Record<string, unknown> = { action };
+      const theme = optStr('theme');
+      if (theme && !['light', 'dark', 'system'].includes(theme)) {
+        throw new Error(`ui_control: 未知主题「${theme}」。`);
+      }
+      const language = optStr('language');
+      if (language && !['zh', 'en'].includes(language)) {
+        throw new Error(`ui_control: 未知语言「${language}」。`);
+      }
+      const permissionMode = optStr('permissionMode');
+      if (permissionMode && !['default', 'full'].includes(permissionMode)) {
+        throw new Error(`ui_control: 未知权限模式「${permissionMode}」。`);
+      }
+      const fontScale = optNum('fontScale');
+      if (fontScale !== undefined && (fontScale < 0.8 || fontScale > 1.6)) {
+        throw new Error('ui_control: fontScale 需要在 0.8–1.6 之间。');
+      }
+      for (const [key, value] of Object.entries({
+        theme,
+        fontScale,
+        language,
+        permissionMode,
+        defaultModelId: optStr('defaultModelId'),
+        defaultThinkLevel: optStr('defaultThinkLevel'),
+      })) {
+        if (value !== undefined) command[key] = value;
+      }
+      const tool = optObj('tool');
+      if (tool) {
+        if (typeof tool.name !== 'string' || typeof tool.enabled !== 'boolean') {
+          throw new Error('ui_control: tool 需要 {name, enabled}。');
+        }
+        command.tool = tool;
+      }
+      const skill = optObj('skill');
+      if (skill) {
+        if (typeof skill.id !== 'string' || typeof skill.enabled !== 'boolean') {
+          throw new Error('ui_control: skill 需要 {id, enabled}。');
+        }
+        command.skill = skill;
+      }
+      if (Object.keys(command).length === 1) {
+        throw new Error('ui_control: settings.set 至少需要一个要修改的字段。');
+      }
+      return command as UiCommand;
+    }
+    case 'workspace.switch':
+      return { action, workspaceId: str('workspaceId') } as UiCommand;
+    case 'workspace.create':
+      return { action, path: str('path') } as UiCommand;
+    case 'session.create':
+      return { action } as UiCommand;
+    case 'session.switch':
+      return { action, sessionId: str('sessionId') } as UiCommand;
+    case 'session.rename':
+      return { action, sessionId: str('sessionId'), title: str('title') } as UiCommand;
+    case 'session.clear':
+      return { action, sessionId: str('sessionId') } as UiCommand;
+    case 'session.delete':
+      return { action, sessionId: str('sessionId') } as UiCommand;
+    case 'panel.open':
+      return {
+        action,
+        panelId: str('panelId'),
+        params: optObj('params'),
+        focus: optBool('focus'),
+      } as UiCommand;
+    case 'panel.close': {
+      const panelId = optStr('panelId');
+      const tabKey = optStr('tabKey');
+      if (!panelId && !tabKey) throw new Error('ui_control: panel.close 需要 panelId 或 tabKey。');
+      return { action, panelId, tabKey } as UiCommand;
+    }
+    case 'panel.focus':
+      return { action, tabKey: str('tabKey') } as UiCommand;
+    case 'panel.split':
+      return { action, tabKey: str('tabKey') } as UiCommand;
+    case 'file.open':
+      return { action, path: str('path') } as UiCommand;
+    case 'window.new':
+      return { action } as UiCommand;
+    default:
+      throw new Error(`ui_control: 不支持的动作「${action}」。`);
+  }
+}
+
+/** The confirmation question for an action, or null when it is safe. */
+function questionForCommand(command: UiCommand): string | null {
+  if (command.action === 'session.delete') {
+    return `要删除会话「${command.sessionId}」吗？删除后无法恢复。`;
+  }
+  if (command.action === 'settings.set' && command.permissionMode) {
+    return `要把权限模式改成「${command.permissionMode}」吗？这会影响所有会话的工具批准方式。`;
+  }
+  if (command.action === 'settings.set' && command.defaultModelId) {
+    return `要把默认模型改成「${command.defaultModelId}」吗？`;
+  }
+  return null;
+}
+
+/** Ask a blocking yes/no question; false means the user declined. */
+async function askConfirm(
+  deps: HostAgentToolDeps,
+  sessionId: string,
+  toolCallId: string,
+  signal: AbortSignal | undefined,
+  question: string,
+): Promise<boolean> {
+  const outcome = await deps.askService.ask({
+    sessionId,
+    toolCallId,
+    questions: [
+      {
+        question,
+        options: [{ label: '确认' }, { label: '取消' }],
+        multiSelect: false,
+      },
+    ],
+    signal,
+  });
+  const answer = outcome.answers[0]?.[0] ?? '';
+  return !outcome.cancelled && answer === '确认';
+}
+
+function formatUiResult(command: UiCommand, result: UiCommandResult): string {
+  const via =
+    result.via === 'ui'
+      ? '界面操作'
+      : result.via === 'state'
+        ? '直接执行了按钮背后的动作（界面同样已更新）'
+        : result.via === 'main'
+          ? '主进程操作'
+          : '';
+  return [
+    result.summary ?? `${command.action} 完成`,
+    via ? `方式：${via}` : '',
+    '可以用 ui_state 复核当前界面。',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function formatUiState(state: UiStateSnapshot): string {
+  const onOff = (value: boolean): string => (value ? '开' : '关');
+  const lines = [
+    `窗口：${state.windowId ?? '未知'}`,
+    `工作区：${state.workspace ? `${state.workspace.name}（${state.workspace.id}）` : '无'}`,
+    `会话：${state.session ? `${state.session.title}（${state.session.id}）` : '无'}`,
+    `布局：左侧栏 ${onOff(state.layout.sidebarOpen)} · 中间栏 ${onOff(state.layout.centerPanelOpen)} · 右侧栏 ${onOff(state.layout.rightPanelOpen)} · 对话在${state.layout.chatRightOfPanels ? '右' : '左'}侧 · 紧凑模式 ${onOff(state.layout.compactMode)}`,
+    `设置：${state.settings.open ? `已打开（${state.settings.section}）` : '已关闭'}`,
+    `外观：主题 ${state.appearance.theme} · 字号 ${state.appearance.fontScale} · 语言 ${state.appearance.language}`,
+    `权限模式：${state.permissionMode}`,
+    `默认模型：${state.defaultModelId ?? '未设置'}`,
+  ];
+
+  if (state.panels.tabs.length === 0) {
+    lines.push('右栏：没有打开的标签');
+  } else {
+    lines.push(`右栏：${state.panels.tabs.length} 个标签${state.panels.columnOpen ? '' : '（工具栏收起）'}`);
+    for (const tab of state.panels.tabs.slice(0, 20)) {
+      lines.push(`  ${tab.focused ? '[当前] ' : ''}${tab.tabTitle ?? tab.panelTitle} — ${tab.key}`);
+    }
+  }
+
+  lines.push(
+    `工作区列表：${state.workspaces.length ? state.workspaces.slice(0, 20).map((w) => w.name).join('、') : '无'}`,
+  );
+  lines.push(
+    `当前工作区会话：${state.sessions.length ? state.sessions.slice(0, 20).map((s) => s.title || s.id).join('、') : '无'}`,
+  );
+  return lines.join('\n');
 }
 
 // ── asktool ────────────────────────────────────────────────────────────

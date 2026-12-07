@@ -33,6 +33,7 @@ export function SessionCreateButton({ className }: SessionCreateButtonProps) {
     <Button
       variant="outline"
       size="sm"
+      data-session-create
       className={cn('w-full', className)}
       onClick={() => createMutation.mutate()}
       disabled={!activeWorkspaceId || createMutation.isPending}

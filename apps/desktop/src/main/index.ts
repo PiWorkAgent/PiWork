@@ -21,6 +21,7 @@ import { PluginSystem, registerPluginSchemePrivileges } from '@main/plugins';
 import { registerPluginIpcHandlers } from '@main/ipc/plugins';
 import { registerLiveSlotIpcHandlers } from '@main/plugins/slots';
 import { createHostAgentTools, type AgentCustomTool } from '@main/agent-tools';
+import { uiAutomation } from '@main/ui-automation';
 import { PermissionService, installPermissionGate, registerPermissionIpc } from '@main/permissions';
 import { readPermissionMode, writePermissionMode } from '@main/permissions/mode-store';
 import { AskService, registerAskIpc } from '@main/asks';
@@ -609,6 +610,10 @@ if (!gotLock) {
         return { id: ctx.workspaceId ?? ctx.workspacePath, path: ctx.workspacePath };
       },
       readPanelSnapshot: (sessionId) => windows.rightPanelSnapshot(sessionId),
+      runUiCommand: (sessionId, command, timeoutMs) =>
+        windows.runUiCommand(sessionId, command, timeoutMs),
+      observeUi: (sessionId, request) => uiAutomation.observe(sessionId, request),
+      actUi: (sessionId, request, confirm) => uiAutomation.act(sessionId, request, confirm),
       fileIndex: fileIndexService,
     });
 

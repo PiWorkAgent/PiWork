@@ -113,6 +113,7 @@ export function WorkspaceDropdown() {
         onValueChange={(id) => switchWorkspace(sdk, queryClient, id)}
       >
         <SelectTrigger
+          data-workspace-trigger
           // w-auto, not w-full: the icon/name/chevron sit next to each other.
           // min-w-0 + [&>span]:min-w-0 let the name ellipsize when the whole
           // group is clamped by the title bar's max-width.
@@ -130,7 +131,7 @@ export function WorkspaceDropdown() {
         <SelectContent>
           {workspaces?.map((ws) => (
             <div key={ws.id} className="flex items-center w-full">
-              <SelectItem value={ws.id} className="flex-1">
+              <SelectItem value={ws.id} className="flex-1" data-workspace-id={ws.id}>
                 <div className="flex items-center gap-2">
                   <span className="truncate">{ws.name}</span>
                   <span className="text-xs text-muted-foreground shrink-0">

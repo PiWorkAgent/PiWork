@@ -55,6 +55,11 @@ const READ_ONLY_TOOLS = new Set([
   // Discovery only: it lists tool metadata and enables nothing. MCP tools
   // themselves stay high-risk — they are third-party code and can do anything.
   'tool_search',
+  // Reads the shell's own view state (workspace, columns, settings page,
+  // tabs). It changes nothing; ui_control/ui_act below stay high-risk.
+  'ui_state',
+  // Reads the target's accessibility tree. Observation only.
+  'ui_observe',
 ]);
 
 export class PermissionService {

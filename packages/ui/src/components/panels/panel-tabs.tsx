@@ -803,6 +803,7 @@ function PluginPickerList({
                 key={panel.id}
                 type="button"
                 role="option"
+                data-panel-pick={panel.id}
                 aria-selected={index === activeIndex}
                 onMouseEnter={() => setActiveIndex(index)}
                 onClick={() => onPick(panel.id)}

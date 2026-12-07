@@ -28,6 +28,7 @@ import {
   updateApi,
   useI18n,
   TOOLTIP_DISMISS_EVENT,
+  installUiCommandBridge,
 } from '@pi/ui';
 import { AppShell } from '@pi/ui';
 import { LayoutToggles, PanelTabs } from '@pi/ui';
@@ -466,6 +467,12 @@ function AppContent() {
       );
     });
   }, []);
+
+  // The agent's `ui_*` tools: main forwards a high-level command here, this
+  // renderer finds the control a person would click and clicks it. Installed
+  // once; the handler captures the SDK client and query cache it needs for
+  // session/workspace operations.
+  useEffect(() => installUiCommandBridge({ sdk, queryClient }), [sdk]);
 
   // The pointer moved onto a native pane (engine tab or plugin page). The shell
   // DOM gets no `pointerleave` for that — the separate view took the pointer —

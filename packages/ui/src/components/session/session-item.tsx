@@ -47,6 +47,7 @@ export function SessionItem({
     <div
       role="button"
       tabIndex={0}
+      data-session-id={session.id}
       onClick={onClick}
       onKeyDown={(e) => e.key === 'Enter' && onClick()}
       aria-current={isActive ? 'page' : undefined}

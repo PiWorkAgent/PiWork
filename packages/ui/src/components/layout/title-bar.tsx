@@ -58,6 +58,7 @@ function TitleBarButton({
   active,
   onClick,
   dot,
+  action,
   children,
 }: {
   label: string;
@@ -65,6 +66,11 @@ function TitleBarButton({
   onClick: () => void;
   /** Small activity dot — used when the toggled region is collapsed. */
   dot?: boolean;
+  /**
+   * Stable hook for the agent's visible UI driver. The label is localised, so
+   * it cannot be the selector; this names the column the toggle controls.
+   */
+  action?: string;
   children: ReactNode;
 }) {
   return (
@@ -74,6 +80,7 @@ function TitleBarButton({
           type="button"
           aria-label={label}
           aria-pressed={active}
+          data-layout-toggle={action}
           data-activity-dot={dot ? 'true' : undefined}
           onClick={onClick}
           className={cn(
@@ -183,6 +190,7 @@ export function LayoutToggles() {
               // twice.
               label={t(sidebarOpen ? '隐藏左侧栏' : '显示侧栏')}
               active={sidebarOpen}
+              action="sidebar"
               onClick={toggleSidebar}
             >
               <PanelLeft className="h-4 w-4" />
@@ -195,6 +203,7 @@ export function LayoutToggles() {
               key={id}
               label={t(SLOT_LABEL[slots.chat][centerPanelOpen ? 'shown' : 'hidden'])}
               active={centerPanelOpen}
+              action="center"
               onClick={toggleCenterPanel}
             >
               <Columns2 className="h-4 w-4" />
@@ -206,6 +215,7 @@ export function LayoutToggles() {
             key={id}
             label={t(SLOT_LABEL[slots.panel][rightPanelOpen ? 'shown' : 'hidden'])}
             active={rightPanelOpen}
+            action="right"
             dot={rightActivity}
             onClick={toggleRightPanel}
           >
@@ -217,6 +227,7 @@ export function LayoutToggles() {
         <TitleBarButton
           label={t(chatRightOfPanels ? '对话放回左侧' : '对话换到右侧')}
           active={chatRightOfPanels}
+          action="chat-side"
           onClick={toggleChatSide}
         >
           <ArrowLeftRight className="h-4 w-4" />

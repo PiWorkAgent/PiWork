@@ -135,4 +135,13 @@ export function registerWindowIpcHandlers(windows: WindowRegistry): void {
     windows.resolvePanelSnapshot(ctx.windowId, payload);
     return { ok: true };
   });
+
+  // The renderer's answer to an agent UI command. Same guard as the panel
+  // snapshot: only the shell renderer of the window that was asked may reply.
+  ipcMain.handle('pi:ui:command-reply', (event, payload: unknown) => {
+    const ctx = hostWindowOf(event);
+    if (!ctx) return { ok: false, error: 'untrusted sender' };
+    windows.resolveUiCommand(ctx.windowId, payload);
+    return { ok: true };
+  });
 }

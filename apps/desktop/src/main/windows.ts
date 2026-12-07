@@ -10,7 +10,7 @@ import { TabRegistry } from '@main/browser/tab-registry';
 import { LiveSlotRegistry } from './plugins/slots';
 import { PluginWebViews } from './plugins/plugin-webview';
 import type { BrowserRouter, BrowserTarget } from './plugins/capability-hub';
-import type { PanelSnapshot } from '@pi/types';
+import type { PanelSnapshot, UiCommand, UiCommandResult } from '@pi/types';
 import type { PluginSystem } from './plugins';
 
 /**
@@ -110,6 +110,18 @@ export class WindowRegistry implements BrowserRouter {
     {
       ctx: WindowContext;
       resolve: (snapshot: PanelSnapshot | null) => void;
+      timer: NodeJS.Timeout;
+    }
+  >();
+  /**
+   * UI commands waiting on a window's renderer. Same request/reply shape as the
+   * snapshot waiters, but generic: the agent drives the shell with these.
+   */
+  private uiCommandWaiters = new Map<
+    string,
+    {
+      ctx: WindowContext;
+      resolve: (result: UiCommandResult) => void;
       timer: NodeJS.Timeout;
     }
   >();
@@ -376,6 +388,12 @@ export class WindowRegistry implements BrowserRouter {
       this.panelSnapshotWaiters.delete(requestId);
       waiter.resolve(null);
     }
+    for (const [requestId, waiter] of [...this.uiCommandWaiters]) {
+      if (waiter.ctx.windowId !== ctx.windowId) continue;
+      clearTimeout(waiter.timer);
+      this.uiCommandWaiters.delete(requestId);
+      waiter.resolve({ ok: false, error: '窗口已关闭' });
+    }
 
     const sessions = new Set<string>();
     if (ctx.activeSessionId) sessions.add(ctx.activeSessionId);
@@ -613,6 +631,56 @@ export class WindowRegistry implements BrowserRouter {
     );
   }
 
+  // ── UI commands (agent-driven shell control) ──
+
+  /**
+   * Ask the window showing `sessionId` to perform a UI command.
+   *
+   * The renderer owns the view state, so every command is a round trip. The
+   * window is resolved the same way as panel snapshots: the conversation's
+   * owner first, then the focused window. The promise always settles — a dead
+   * or unresponsive renderer becomes a failed tool result, not a hung turn.
+   */
+  runUiCommand(
+    sessionId: string | null | undefined,
+    command: UiCommand,
+    timeoutMs = uiCommandTimeout(command),
+  ): Promise<UiCommandResult> {
+    const ctx = this.forSession(sessionId) ?? this.focused() ?? this.first();
+    if (!ctx || ctx.win.isDestroyed() || ctx.win.webContents.isDestroyed()) {
+      return Promise.resolve({ ok: false, error: '窗口不可用：没有显示这个对话的窗口。' });
+    }
+    const requestId = randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.uiCommandWaiters.delete(requestId);
+        resolve({ ok: false, error: '窗口没有响应（操作超时）。' });
+      }, timeoutMs);
+      this.uiCommandWaiters.set(requestId, { ctx, resolve, timer });
+      this.send(ctx.win, 'pi:ui:command', {
+        requestId,
+        sessionId: sessionId ?? null,
+        command,
+      });
+    });
+  }
+
+  /** A renderer answered a UI command; ignore late replies and impostors. */
+  resolveUiCommand(windowId: number, payload: unknown): void {
+    const p = payload as { requestId?: unknown; result?: unknown } | null;
+    const requestId = typeof p?.requestId === 'string' ? p.requestId : '';
+    const waiter = this.uiCommandWaiters.get(requestId);
+    if (!waiter || waiter.ctx.windowId !== windowId) return;
+    this.uiCommandWaiters.delete(requestId);
+    clearTimeout(waiter.timer);
+    const result = p?.result;
+    waiter.resolve(
+      result && typeof result === 'object'
+        ? (result as UiCommandResult)
+        : { ok: false, error: '渲染进程返回了无效结果。' },
+    );
+  }
+
   /**
    * Turn a browser tab's internal engine id into the URL a model can act on.
    *
@@ -838,6 +906,42 @@ export class WindowRegistry implements BrowserRouter {
     if (ctx.windowId !== this.lastFocusedWindowId && !ctx.win.isFocused()) return;
     this.captureLastState(ctx);
     this.hooks.onFocus?.(ctx);
+  }
+}
+
+/**
+ * How long a command may take before the window is considered unresponsive.
+ *
+ * Most UI actions are one click; session/workspace changes go through the SDK
+ * (create the transcript, read it back, invalidate queries) and need room.
+ */
+function uiCommandTimeout(command: UiCommand): number {
+  switch (command.action) {
+    case 'session.create':
+    case 'session.switch':
+    case 'session.rename':
+    case 'session.clear':
+    case 'session.delete':
+    case 'workspace.switch':
+    case 'workspace.create':
+    case 'workspace.list':
+    case 'session.list':
+      return 12_000;
+    case 'settings.open':
+    case 'settings.close':
+    case 'settings.set':
+    case 'layout.set':
+    case 'panel.open':
+    case 'panel.close':
+    case 'panel.focus':
+    case 'panel.split':
+      return 4_000;
+    case 'file.open':
+      return 5_000;
+    case 'state.get':
+      return 5_000;
+    default:
+      return 3_000;
   }
 }
 

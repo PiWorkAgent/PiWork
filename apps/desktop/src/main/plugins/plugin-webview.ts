@@ -193,6 +193,38 @@ export class PluginWebViews {
     return { ok: true };
   }
 
+  // ── target access for the UI automation runtime ─────────────────────
+
+  /**
+   * The live webContents behind a tab key, once the tab's view is mounted.
+   *
+   * The UI automation service (main/ui-automation) resolves a panel target to
+   * this WebContents and drives it through CDP. A tab that was never mounted
+   * (hibernated from birth, keepAlive 'never', or restored without rendering)
+   * has no view yet; main reports that instead of guessing a target.
+   */
+  webContentsForTab(tabKey: string): WebContents | null {
+    const slotId = this.panelSlotByTab.get(tabKey);
+    if (!slotId) return null;
+    const view = this.views.get(slotId);
+    return view ? liveContents(view) : null;
+  }
+
+  hasTab(tabKey: string): boolean {
+    return this.webContentsForTab(tabKey) !== null;
+  }
+
+  /**
+   * Whether the tab's view is currently attached to the window view tree.
+   * A mounted-but-hidden view (collapsed column, settings dialog, frozen
+   * overlay) is still drivable through its webContents, but the user cannot
+   * see the effect — the automation result says so.
+   */
+  isTabAttached(tabKey: string): boolean {
+    const slotId = this.panelSlotByTab.get(tabKey);
+    return slotId ? this.attached.has(slotId) : false;
+  }
+
   /**
    * Forward "this tab is now active" to its view. The backend uses it to keep
    * "current document / current page" per conversation correct when several

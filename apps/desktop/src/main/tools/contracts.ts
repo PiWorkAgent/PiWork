@@ -165,6 +165,50 @@ export const CORE_CONTRACTS: Record<string, ToolContract> = {
       'The right column follows the conversation: tabs you see are the ones this conversation opened.',
     ],
   },
+  ui_state: {
+    domain: 'ui',
+    summary:
+      'Read the client UI: workspace, conversation, open columns, settings page, appearance, permission mode, model, and right-column tabs.',
+    guidelines: [
+      'Call it before ui_control when you do not know the current workspace, conversation, or which column is open, and after a command to verify the result.',
+      'It also lists the workspace and conversation ids that ui_control takes.',
+    ],
+  },
+  ui_control: {
+    domain: 'ui',
+    summary:
+      'Drive the client UI as a person would: settings, theme/font/language, workspace/conversation, panel tabs, file viewer, new window.',
+    guidelines: [
+      'Prefer this over guessing file paths or asking the user to click something themselves.',
+      'The renderer clicks the real control, so the change is visible; report what you did and use ui_state to confirm.',
+      'Destructive or global actions (delete a conversation, change permission mode or the default model) show a confirmation card first.',
+      'Use ui_observe + ui_act for controls this tool does not cover; never use them as a substitute for a plugin tool that already does the job.',
+    ],
+    limits: { maxOutputChars: 8_000, maxOutputLines: 200 },
+  },
+  ui_observe: {
+    domain: 'ui',
+    summary:
+      'Read the UI as an accessibility tree (roles, names, values, states, refs) for one target: the app window or a panel page.',
+    guidelines: [
+      'Call it before ui_act, and again after an action changed the screen or navigated.',
+      'Use scope to narrow a large page (e.g. a dialog); the tree is capped, so a scope plus maxNodes is cheaper.',
+      'The browser panel\'s web page is not a target here — use browser_* for it.',
+    ],
+    limits: { maxOutputChars: 12_000, maxOutputLines: 400 },
+  },
+  ui_act: {
+    domain: 'ui',
+    summary:
+      'Click, type, press, hover or scroll one accessibility-tree element with real browser input; returns what changed.',
+    guidelines: [
+      'Use a ref from the latest ui_observe; if it is stale, observe again instead of guessing.',
+      'Prefer ui_control for known intents (settings, conversation, panel tabs); use ui_act for arbitrary controls.',
+      'Destructive names and password fields ask for confirmation before they run.',
+      'The result lists visible changes; if it says the panel is not visible, focus it first so the user can see the effect.',
+    ],
+    limits: { maxOutputChars: 8_000, maxOutputLines: 200 },
+  },
 };
 
 const SOURCE_PRIORITY: Record<ContractSource, number> = {
