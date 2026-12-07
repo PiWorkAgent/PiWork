@@ -13,6 +13,8 @@ import { hostWindowOf } from './guard';
  *   pi:plugin:ensure-port     → { ok } + 'pi:plugin:port' port transfer
  *   pi:plugin:execute-command → { ok, result? }
  *   pi:plugin:market:catalog  → MarketEntry[] | { error }
+ *   pi:plugin:readme          → PluginReadmeResult (installed copy)
+ *   pi:plugin:market:readme   → PluginReadmeResult (market entry, GitHub tag)
  *   pi:plugin:market:install  → InstallResult (phases/progress pushed as events)
  *   pi:plugin:market:cancel-install → abort an in-flight install
  *   pi:plugin:uninstall       → InstallResult
@@ -156,6 +158,28 @@ export function registerPluginIpcHandlers(
     }
   });
 
+  // Plugin documentation for the details view. Read-only like the catalog:
+  // the renderer cannot read files (no fs) or fetch (connect-src 'self'), so
+  // main resolves both the installed root and the GitHub release tag.
+  ipcMain.handle('pi:plugin:readme', (_event, payload: { pluginId?: string; lang?: string }) => {
+    const pluginId = payload?.pluginId;
+    if (!pluginId) return { ok: false, error: 'missing pluginId' };
+    return system.readmeForPlugin(pluginId, readmeLanguage(payload?.lang));
+  });
+
+  ipcMain.handle(
+    'pi:plugin:market:readme',
+    async (_event, payload: { pluginId?: string; lang?: string }) => {
+      const pluginId = payload?.pluginId;
+      if (!pluginId) return { ok: false, error: 'missing pluginId' };
+      try {
+        return await system.readmeForMarket(pluginId, readmeLanguage(payload?.lang));
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  );
+
   ipcMain.handle('pi:plugin:market:install', async (_event, payload: { pluginId?: string }) => {
     const pluginId = payload?.pluginId;
     if (!pluginId) return { ok: false, error: 'missing pluginId' };
@@ -271,4 +295,9 @@ export function registerPluginIpcHandlers(
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   });
+}
+
+/** Anything but 'en' is the Chinese-first default. */
+function readmeLanguage(value: string | undefined): 'zh' | 'en' {
+  return value === 'en' ? 'en' : 'zh';
 }

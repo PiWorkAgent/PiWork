@@ -6,6 +6,7 @@ import type {
   PluginEvent,
   PluginInfo,
   PluginPanelStatus,
+  PluginReadmeResult,
 } from '@pi/types';
 import { comparePluginVersions } from '@pi/types';
 import { t } from '@/i18n';
@@ -20,6 +21,8 @@ export interface PluginMarketBridge {
   /** Put an upgraded plugin's previous version back. */
   rollback: (pluginId: string) => Promise<{ ok: boolean; error?: string }>;
   setEnabled: (pluginId: string, enabled: boolean) => Promise<{ ok: boolean; error?: string }>;
+  /** README of a market entry, read from its GitHub release tag in main. */
+  readme: (pluginId: string, lang?: 'zh' | 'en') => Promise<PluginReadmeResult>;
 }
 
 interface PluginBridge {
@@ -27,6 +30,8 @@ interface PluginBridge {
   listAll: () => Promise<PluginInfo[]>;
   ensurePort: (pluginId: string) => Promise<{ ok: boolean; error?: string }>;
   executeCommand: (pluginId: string, name: string, args?: string) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
+  /** README of an installed plugin, read from its own root in main. */
+  readme: (pluginId: string, lang?: 'zh' | 'en') => Promise<PluginReadmeResult>;
   market: PluginMarketBridge;
   collectContext: (message: string) => Promise<{ ok: boolean; sections: string[] }>;
   getSettings: (pluginId: string) => Promise<Record<string, unknown>>;
@@ -41,6 +46,23 @@ interface PluginBridge {
   };
   /** Hand the shell's theme tokens to main, which fans them out to plugin views. */
   setTheme?: (tokens: Record<string, string>) => void;
+}
+
+export type ReadmeKind = 'installed' | 'market';
+
+export interface PluginReadmeState {
+  loading: boolean;
+  result: PluginReadmeResult | null;
+}
+
+/** Version is part of the key: an update is a different document. */
+export function pluginReadmeKey(
+  kind: ReadmeKind,
+  pluginId: string,
+  version: string,
+  language: 'zh' | 'en',
+): string {
+  return `${kind}:${pluginId}@${version}:${language}`;
 }
 
 export function getPluginBridge(): PluginBridge | null {
@@ -68,6 +90,21 @@ export interface PluginStoreState {
   /** Download bytes for an install, so the row can show a percentage. */
   installProgress: Record<string, InstallProgress>;
   marketErrors: Record<string, string | undefined>;
+
+  // ── Documentation (plugin center details) ──
+  /** README per `pluginReadmeKey()`. Version-pinned: a hit never goes stale. */
+  readmes: Record<string, PluginReadmeState>;
+  /**
+   * Fetch a plugin's README once. Installed plugins read their own root;
+   * market entries read the GitHub release tag. Failures are caller-visible,
+   * the UI shows the error with a GitHub link instead of retrying forever.
+   */
+  loadReadme: (
+    kind: ReadmeKind,
+    pluginId: string,
+    version: string,
+    language: 'zh' | 'en',
+  ) => Promise<void>;
 
   loadPlugins: () => Promise<void>;
   /** Load the host's plugin-message mute list. */
@@ -153,6 +190,31 @@ export const usePluginStore = create<PluginStoreState>()((set, get) => ({
   installPhases: {},
   installProgress: {},
   marketErrors: {},
+  readmes: {},
+
+  loadReadme: async (kind, pluginId, version, language) => {
+    const key = pluginReadmeKey(kind, pluginId, version, language);
+    const current = get().readmes[key];
+    // A successful document is final for this version; a failure is worth
+    // retrying the next time the dialog opens (main does not cache failures).
+    if (current?.loading || current?.result?.ok) return;
+    set((s) => ({ readmes: { ...s.readmes, [key]: { loading: true, result: null } } }));
+    const bridge = getPluginBridge();
+    let result: PluginReadmeResult;
+    if (!bridge) {
+      result = { ok: false, error: 'plugin bridge unavailable' };
+    } else {
+      try {
+        result =
+          kind === 'market'
+            ? await bridge.market.readme(pluginId, language)
+            : await bridge.readme(pluginId, language);
+      } catch (err) {
+        result = { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+    set((s) => ({ readmes: { ...s.readmes, [key]: { loading: false, result } } }));
+  },
 
   loadPlugins: async () => {
     const bridge = getPluginBridge();

@@ -104,6 +104,25 @@ export function describePermission(permission: string): PermissionMeta {
   );
 }
 
+/**
+ * One plugin's documentation, as the plugin center's details view needs it.
+ *
+ * Installed plugins read it from their own root (README.md / README.en.md /
+ * PLUGIN.md). A market entry that is not installed reads the same file from
+ * the GitHub repository at the release tag its `url` points at, so the
+ * document describes the version on offer, not `main`.
+ */
+export interface PluginReadmeResult {
+  ok: boolean;
+  /** Markdown source of the document. */
+  markdown?: string;
+  /** Which file the content came from, e.g. README.md. */
+  file?: string;
+  /** Browser URL for "open on GitHub", when the source is known. */
+  url?: string;
+  error?: string;
+}
+
 /** Install progress phases reported to the renderer. */
 export type InstallPhase = 'downloading' | 'verifying' | 'installing' | 'activating';
 

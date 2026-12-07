@@ -377,9 +377,15 @@ const pluginBridge = (() => {
       ipcRenderer.invoke('pi:plugin:ensure-port', { pluginId }),
     executeCommand: (pluginId: string, name: string, args?: string): Promise<{ ok: boolean; result?: unknown; error?: string }> =>
       ipcRenderer.invoke('pi:plugin:execute-command', { pluginId, name, args }),
+    /** README of an installed plugin, read from its own root in main. */
+    readme: (pluginId: string, lang?: 'zh' | 'en'): Promise<unknown> =>
+      ipcRenderer.invoke('pi:plugin:readme', { pluginId, lang }),
     market: {
       catalog: (force?: boolean): Promise<{ ok: boolean; plugins: unknown[]; error?: string; registryUrl?: string }> =>
         ipcRenderer.invoke('pi:plugin:market:catalog', { force }),
+      /** README of a market entry, read from its GitHub release tag in main. */
+      readme: (pluginId: string, lang?: 'zh' | 'en'): Promise<unknown> =>
+        ipcRenderer.invoke('pi:plugin:market:readme', { pluginId, lang }),
       install: (pluginId: string): Promise<{ ok: boolean; error?: string }> =>
         ipcRenderer.invoke('pi:plugin:market:install', { pluginId }),
       /** Abort an in-flight download (plugin center's 取消). */

@@ -8,6 +8,7 @@ import type {
   MarketEntry,
   PluginEvent,
   PluginInfo,
+  PluginReadmeResult,
   PluginToolContent,
   UiNode,
   PluginMessageData,
@@ -24,6 +25,7 @@ import { PluginProcess, spawnBackend } from './plugin-process';
 import { takeToolSession } from './session-context';
 import { registerPluginProtocolHandler } from './protocol';
 import { PluginMarketplace } from './marketplace';
+import { readLocalReadme, readMarketReadme, type ReadmeLanguage } from './readme';
 import { retryFs } from './fs-retry';
 import { shouldAutoRollback } from './install-policy';
 import type { AgentCustomTool } from '@main/agent-tools';
@@ -668,6 +670,29 @@ export class PluginSystem {
 
   async catalog(force = false): Promise<MarketEntry[]> {
     return this.marketplace.catalog(force);
+  }
+
+  /**
+   * Documentation for an installed plugin, read from its own root so a dev
+   * checkout and an offline machine both show what is actually running.
+   */
+  readmeForPlugin(pluginId: string, language: ReadmeLanguage = 'zh'): PluginReadmeResult {
+    const root = this.registry.getRoot(pluginId);
+    if (!root) return { ok: false, error: 'plugin not found' };
+    return readLocalReadme(root, language);
+  }
+
+  /**
+   * Documentation for a market entry that is not installed, read from the
+   * GitHub tag the entry's download URL points at (version-pinned).
+   */
+  async readmeForMarket(
+    pluginId: string,
+    language: ReadmeLanguage = 'zh',
+  ): Promise<PluginReadmeResult> {
+    const entry = await this.marketplace.getEntry(pluginId);
+    if (!entry) return { ok: false, error: 'plugin not found in market' };
+    return readMarketReadme(entry, language);
   }
 
   /** Install (or update) a plugin from the marketplace catalog. */

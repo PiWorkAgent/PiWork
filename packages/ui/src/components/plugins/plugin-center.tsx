@@ -1,8 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Loader2, RefreshCw, Trash2, CircleAlert, CircleCheck, Settings2, ChevronDown, Puzzle, Undo2, Search, Info } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2, RefreshCw, Trash2, CircleAlert, CircleCheck, Settings2, ChevronDown, Puzzle, Undo2, Search, Info, ExternalLink, PanelRight } from 'lucide-react';
 import type { InstallProgress, MarketEntry, PluginInfo, PluginSettingInfo } from '@pi/types';
 import { describePermission, comparePluginVersions, MIN_SUPPORTED_API_VERSION, PLUGIN_PROTOCOL_VERSION } from '@pi/types';
-import { usePluginStore } from '@/stores/plugin-store';
+import { pluginReadmeKey, usePluginStore } from '@/stores/plugin-store';
+import { instanceIdOfTab, panelIdOfTab, pluginPanelId, usePanelStore } from '@/stores/panel-store';
+import { useUIStore } from '@/stores/ui-store';
+import { clearFreeze, freezeSlots } from '@/stores/overlay-freeze-store';
+import { MarkdownContent } from '@/components/chat/markdown-content';
 import { useI18n, type MessageKey } from '@/i18n';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -28,6 +32,60 @@ function formatSize(bytes?: number): string {
 /** Search matches name, id and description; Chinese substrings work as-is. */
 function matchesQuery(text: string | undefined, q: string): boolean {
   return (text ?? '').toLowerCase().includes(q);
+}
+
+/** Which card the details dialog describes. */
+type DetailsTarget =
+  | { kind: 'installed'; plugin: PluginInfo }
+  | { kind: 'market'; entry: MarketEntry };
+
+/** The plugin's user-facing panel: the first one not hidden from the rail. */
+function defaultPanelOf(plugin: PluginInfo) {
+  return plugin.panels.find((panel) => !panel.hidden);
+}
+
+/** A disabled/incompatible plugin has no running UI to open. */
+function canOpenPlugin(plugin: PluginInfo): boolean {
+  return (
+    defaultPanelOf(plugin) !== undefined &&
+    plugin.state !== 'disabled' &&
+    plugin.state !== 'incompatible'
+  );
+}
+
+/** Open the plugin's default panel in the column it declares. */
+function openPluginPanel(plugin: PluginInfo): void {
+  const panel = defaultPanelOf(plugin);
+  if (!panel) return;
+  const region = panel.region ?? 'right';
+  usePanelStore.getState().openPanel(pluginPanelId(plugin.id, panel.id));
+  if (region === 'left') useUIStore.getState().setSidebarOpen(true);
+  else useUIStore.getState().setRightPanelOpen(true);
+}
+
+/**
+ * Native views the details dialog is about to paint over. Host panels (the
+ * plugin center itself) are DOM and need no freeze; every open plugin tab is
+ * captured, because a split column or another tab's kept-alive view can still
+ * be on screen under a window-spanning dialog.
+ */
+function openNativeSlotIds(): string[] {
+  const state = usePanelStore.getState();
+  const byId = new Map(state.panels.map((panel) => [panel.id, panel]));
+  const ids: string[] = [];
+  for (const region of ['right', 'left'] as const) {
+    for (const key of state.openPanelIds[region]) {
+      const entry = byId.get(panelIdOfTab(key));
+      if (!entry?.pluginId || !entry.panelId) continue;
+      const instanceId = instanceIdOfTab(key);
+      ids.push(
+        instanceId
+          ? `${entry.pluginId}:${entry.panelId}:${instanceId}`
+          : `${entry.pluginId}:${entry.panelId}`,
+      );
+    }
+  }
+  return ids;
 }
 
 /** ── Auto-generated settings form (contributes.settings) ── */
@@ -137,7 +195,7 @@ function PluginBrandIcon({ iconUrl, name }: { iconUrl?: string; name: string }) 
 }
 
 /** ── Installed plugin row ── */
-function InstalledItem({ plugin }: { plugin: PluginInfo }) {
+function InstalledItem({ plugin, onOpenDetails }: { plugin: PluginInfo; onOpenDetails: () => void }) {
   const { t, language } = useI18n();
   const setPluginEnabled = usePluginStore((s) => s.setPluginEnabled);
   const uninstallPlugin = usePluginStore((s) => s.uninstallPlugin);
@@ -189,24 +247,46 @@ function InstalledItem({ plugin }: { plugin: PluginInfo }) {
   };
 
   return (
-    <div data-installed-plugin={plugin.id} className="flex items-start gap-3 rounded-lg border p-3">
+    <div data-installed-plugin={plugin.id} className="flex flex-col gap-2 rounded-lg border p-3">
+      <div className="flex items-start gap-3">
       <PluginBrandIcon iconUrl={plugin.iconUrl} name={plugin.name} />
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm font-medium">{plugin.name}</span>
-          <span className="text-xs text-muted-foreground">v{plugin.version}</span>
-          <Badge variant="secondary">{sourceLabel(plugin.source)}</Badge>
-          {stateBadge()}
-          {updatable && marketEntry ? (
-            <Badge variant="secondary">
-              {t('可更新({from} → {to})', {
-                from: plugin.version,
-                to: marketEntry.version,
-              })}
-            </Badge>
-          ) : null}
+        {/* Badges are divs, so this is a role=button region rather than a
+            <button>: nesting block-level badges in a button is invalid HTML. */}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={onOpenDetails}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onOpenDetails();
+            }
+          }}
+          data-plugin-details={plugin.id}
+          className="-mx-1 w-full cursor-pointer rounded-md px-1 py-0.5 text-left transition-colors hover:bg-accent/40 focus:outline-hidden focus:ring-1 focus:ring-ring"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-medium">{plugin.name}</span>
+            <span className="text-xs text-muted-foreground">v{plugin.version}</span>
+            <Badge variant="secondary">{sourceLabel(plugin.source)}</Badge>
+            {stateBadge()}
+            {updatable && marketEntry ? (
+              <Badge variant="secondary">
+                {t('可更新({from} → {to})', {
+                  from: plugin.version,
+                  to: marketEntry.version,
+                })}
+              </Badge>
+            ) : null}
+          </div>
+          <div className="mt-1 text-xs text-muted-foreground">
+            {plugin.description || t('暂无描述')}
+          </div>
+          <span className="mt-1 inline-flex items-center gap-1 text-[0.6875rem] text-muted-foreground">
+            <Info className="h-3 w-3" />{t('详情')}
+          </span>
         </div>
-        {plugin.description ? <div className="mt-1 text-xs text-muted-foreground">{plugin.description}</div> : null}
         {plugin.shadowed?.length ? (
           // Discovery loads one copy per id and drops the rest without a word.
           // A dev root beating the user's installed copy is the normal state of
@@ -345,6 +425,23 @@ function InstalledItem({ plugin }: { plugin: PluginInfo }) {
           <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
         </Button>
       </div>
+      </div>
+
+      {/* Primary action: bottom-right, where the card ends — the same corner
+          the built-in settings dialogs put their confirming button. */}
+      {canOpenPlugin(plugin) ? (
+        <div className="flex justify-end">
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 text-xs"
+            onClick={() => openPluginPanel(plugin)}
+            data-plugin-open={plugin.id}
+          >
+            <PanelRight className="mr-1 h-3 w-3" />{t('打开')}
+          </Button>
+        </div>
+      ) : null}
 
       {/* Uninstall dialog — two variants.
         * user copy: confirm, with data retention opt-out.
@@ -409,7 +506,7 @@ function InstalledItem({ plugin }: { plugin: PluginInfo }) {
  * takes the button's place; on success the row migrates to the installed
  * section above.
  */
-function CatalogItem({ entry }: { entry: MarketEntry }) {
+function CatalogItem({ entry, onOpenDetails }: { entry: MarketEntry; onOpenDetails: () => void }) {
   const { t } = useI18n();
   const installPhases = usePluginStore((s) => s.installPhases);
   const installProgress = usePluginStore((s) => s.installProgress);
@@ -446,13 +543,33 @@ function CatalogItem({ entry }: { entry: MarketEntry }) {
   return (
     <div data-catalog-plugin={entry.id} className="flex items-start gap-3 rounded-lg border p-3">
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm font-medium">{entry.name}</span>
-          <span className="text-xs text-muted-foreground">v{entry.version}</span>
-          {outOfRange ? <Badge variant="destructive">{rangeNote}</Badge> : null}
-          {entry.size ? <span className="text-[0.625rem] text-muted-foreground">{formatSize(entry.size)}</span> : null}
+        {/* Badges are divs: role=button region, not a <button>. */}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={onOpenDetails}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onOpenDetails();
+            }
+          }}
+          data-plugin-details={entry.id}
+          className="-mx-1 w-full cursor-pointer rounded-md px-1 py-0.5 text-left transition-colors hover:bg-accent/40 focus:outline-hidden focus:ring-1 focus:ring-ring"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-medium">{entry.name}</span>
+            <span className="text-xs text-muted-foreground">v{entry.version}</span>
+            {outOfRange ? <Badge variant="destructive">{rangeNote}</Badge> : null}
+            {entry.size ? <span className="text-[0.625rem] text-muted-foreground">{formatSize(entry.size)}</span> : null}
+          </div>
+          <div className="mt-1 text-xs text-muted-foreground">
+            {entry.description || t('暂无描述')}
+          </div>
+          <span className="mt-1 inline-flex items-center gap-1 text-[0.6875rem] text-muted-foreground">
+            <Info className="h-3 w-3" />{t('详情')}
+          </span>
         </div>
-        {entry.description ? <div className="mt-1 text-xs text-muted-foreground">{entry.description}</div> : null}
         {entry.permissions?.length ? (
           <div className="mt-1.5 flex flex-wrap gap-1">
             {entry.permissions.map((p) => (
@@ -603,10 +720,39 @@ export function PluginCenter() {
   const loadCatalog = usePluginStore((s) => s.loadCatalog);
   const installPhases = usePluginStore((s) => s.installPhases);
   const [query, setQuery] = useState('');
+  const [details, setDetails] = useState<DetailsTarget | null>(null);
+  const frozenRef = useRef(false);
 
   useEffect(() => {
     loadCatalog();
   }, [loadCatalog]);
+
+  /**
+   * Freeze BEFORE the dialog paints. A window-spanning dialog over a live
+   * native pane is covered by it (CLAUDE.md); the frozen bitmap is what the
+   * pane shows instead. Freezing afterwards would flash the real view.
+   */
+  const showDetails = async (target: DetailsTarget) => {
+    await freezeSlots(openNativeSlotIds());
+    frozenRef.current = true;
+    setDetails(target);
+  };
+
+  const closeDetails = () => {
+    setDetails(null);
+    if (frozenRef.current) {
+      frozenRef.current = false;
+      clearFreeze();
+    }
+  };
+
+  // Switching away with the dialog open must not leave the column frozen.
+  useEffect(
+    () => () => {
+      if (frozenRef.current) clearFreeze();
+    },
+    [],
+  );
 
   const q = query.trim().toLowerCase();
   const searching = q.length > 0;
@@ -672,7 +818,11 @@ export function PluginCenter() {
           </h3>
           <div className="flex flex-col gap-2">
             {visibleInstalled.map((plugin) => (
-              <InstalledItem key={plugin.id} plugin={plugin} />
+              <InstalledItem
+                key={plugin.id}
+                plugin={plugin}
+                onOpenDetails={() => void showDetails({ kind: 'installed', plugin })}
+              />
             ))}
           </div>
         </section>
@@ -697,7 +847,11 @@ export function PluginCenter() {
         ) : (
           <div className="flex flex-col gap-2">
             {visibleMarket.map((entry) => (
-              <CatalogItem key={entry.id} entry={entry} />
+              <CatalogItem
+                key={entry.id}
+                entry={entry}
+                onOpenDetails={() => void showDetails({ kind: 'market', entry })}
+              />
             ))}
             {!searching && visibleMarket.length === 0 && (
               <div className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
@@ -718,6 +872,200 @@ export function PluginCenter() {
           {t('安装进行中:{names}', { names: Object.keys(installPhases).join(', ') })}
         </div>
       )}
+
+      {details ? <PluginDetailsDialog target={details} onClose={closeDetails} /> : null}
     </div>
   );
+}
+
+/**
+ * The card, expanded: what the plugin is (README), what it may do
+ * (permissions), what it contributes (panels/tools/commands), and — for an
+ * installed copy — a button that opens its default panel.
+ */
+function PluginDetailsDialog({
+  target,
+  onClose,
+}: {
+  target: DetailsTarget;
+  onClose: () => void;
+}) {
+  const { t, language } = useI18n();
+  const plugin = target.kind === 'installed' ? target.plugin : undefined;
+  const entry = target.kind === 'market' ? target.entry : undefined;
+  const id = plugin?.id ?? entry?.id ?? '';
+  const name = plugin?.name ?? entry?.name ?? '';
+  const version = plugin?.version ?? entry?.version ?? '';
+  const description = plugin?.description ?? entry?.description ?? '';
+  const permissions = plugin?.permissions ?? entry?.permissions ?? [];
+  const panel = plugin ? defaultPanelOf(plugin) : undefined;
+  const sourceText = (source: string) => {
+    const key = SOURCE_LABEL[source];
+    return key ? t(key) : source;
+  };
+  const stateText = (state: string) => {
+    const key = STATE_LABEL[state];
+    return key ? t(key) : state;
+  };
+  const meta = entry
+    ? [
+        entry.size ? formatSize(entry.size) : '',
+        entry.apiVersion !== undefined ? t('协议 {version}', { version: entry.apiVersion }) : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : plugin
+      ? `${sourceText(plugin.source)} · ${stateText(plugin.state)}`
+      : '';
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent className="max-w-2xl" data-plugin-dialog={id}>
+        <DialogHeader>
+          <DialogTitle className="flex flex-wrap items-center gap-2 pr-6">
+            <span className="truncate">{name}</span>
+            <span className="shrink-0 text-xs font-normal text-muted-foreground">v{version}</span>
+          </DialogTitle>
+          <DialogDescription className="text-xs">{meta}</DialogDescription>
+        </DialogHeader>
+
+        <div className="max-h-[70vh] space-y-4 overflow-y-auto pr-1">
+          <p className="text-sm text-muted-foreground">{description || t('暂无描述')}</p>
+
+          {permissions.length > 0 ? (
+            <section>
+              <h4 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                {t('权限')}
+              </h4>
+              <div className="flex flex-col gap-1.5">
+                {permissions.map((permission) => {
+                  const info = describePermission(permission);
+                  return (
+                    <div key={permission} className="rounded-md border p-2">
+                      <div className="text-xs font-medium">
+                        {info.label}
+                        <span className="ml-1.5 text-[0.625rem] font-normal text-muted-foreground">
+                          {permission}
+                        </span>
+                      </div>
+                      <div className="text-xs text-muted-foreground">{info.description}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+
+          {plugin ? (
+            <div
+              className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground"
+              data-plugin-contributions={id}
+            >
+              <span>{t('面板 {count}', { count: plugin.panels.length })}</span>
+              <span>{t('工具 {count}', { count: plugin.tools.length })}</span>
+              <span>{t('命令 {count}', { count: plugin.commands.length })}</span>
+              {plugin.settings?.length ? (
+                <span>{t('设置 {count}', { count: plugin.settings.length })}</span>
+              ) : null}
+            </div>
+          ) : null}
+
+          {plugin?.error ? <div className="text-xs text-destructive">{plugin.error}</div> : null}
+
+          <section>
+            <h4 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              {t('文档')}
+            </h4>
+            <div className="rounded-md border p-3" data-plugin-readme={id}>
+              <ReadmeBody kind={target.kind} id={id} version={version} language={language} />
+            </div>
+          </section>
+        </div>
+
+        <DialogFooter>
+          {plugin ? (
+            panel ? (
+              canOpenPlugin(plugin) ? (
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    onClose();
+                    openPluginPanel(plugin);
+                  }}
+                  data-plugin-open={id}
+                >
+                  <PanelRight className="mr-1 h-3.5 w-3.5" />{t('打开插件')}
+                </Button>
+              ) : (
+                <span className="self-center text-xs text-muted-foreground">
+                  {t('插件未启用，先启用后再打开')}
+                </span>
+              )
+            ) : (
+              <span className="self-center text-xs text-muted-foreground">
+                {t('该插件没有可打开的界面')}
+              </span>
+            )
+          ) : null}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * README for whichever copy the dialog is about: an installed plugin reads
+ * its own root, a market entry reads its GitHub release tag. Both go through
+ * the store so reopening the dialog does not refetch.
+ */
+function ReadmeBody({
+  kind,
+  id,
+  version,
+  language,
+}: {
+  kind: DetailsTarget['kind'];
+  id: string;
+  version: string;
+  language: 'zh' | 'en';
+}) {
+  const { t } = useI18n();
+  const key = pluginReadmeKey(kind, id, version, language);
+  const state = usePluginStore((s) => s.readmes[key]);
+  const loadReadme = usePluginStore((s) => s.loadReadme);
+
+  useEffect(() => {
+    void loadReadme(kind, id, version, language);
+  }, [loadReadme, kind, id, version, language]);
+
+  if (!state || state.loading) {
+    return (
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        {t('文档加载中…')}
+      </div>
+    );
+  }
+
+  const result = state.result;
+  if (!result?.ok) {
+    return (
+      <div className="space-y-1.5 text-xs text-muted-foreground">
+        <div>{t('文档加载失败：{error}', { error: result?.error || t('未知错误') })}</div>
+        {result?.url ? (
+          <a
+            href={result.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-primary underline underline-offset-2"
+          >
+            <ExternalLink className="h-3 w-3" />
+            {t('在 GitHub 打开')}
+          </a>
+        ) : null}
+      </div>
+    );
+  }
+
+  return <MarkdownContent content={result.markdown ?? ''} />;
 }
