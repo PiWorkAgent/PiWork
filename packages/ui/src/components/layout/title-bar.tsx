@@ -6,7 +6,6 @@ import { usePanelStore } from '@/stores/panel-store';
 import { countPluginUpdates, usePluginStore } from '@/stores/plugin-store';
 import { useI18n } from '@/i18n';
 import { columnOrder, columnSlots } from '@/lib/layout-arrangement';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
 /**
  * `-webkit-app-region` is not a Tailwind utility and neither tailwind config
@@ -73,37 +72,31 @@ function TitleBarButton({
   action?: string;
   children: ReactNode;
 }) {
+  // No hover tooltip: this cluster sits at the window's right edge, and the
+  // only space a tooltip could occupy is either on top of the neighbouring
+  // button (side="left" covers the toggle to the left) or below the band,
+  // where the right column's native pane — a separate view stacked above the
+  // renderer — would cover it. The label stays on aria-label: screen readers
+  // and the agent's visible UI driver read it from there.
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-label={label}
-          aria-pressed={active}
-          data-layout-toggle={action}
-          data-activity-dot={dot ? 'true' : undefined}
-          onClick={onClick}
-          className={cn(
-            // shrink-0: in the sidebar's header (when it is the only column
-            // left) the row is narrow, and the toggles must not be squeezed
-            // while the workspace label can simply truncate instead.
-            'relative flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
-            active && 'bg-accent text-accent-foreground',
-          )}
-        >
-          {children}
-          {dot && <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-primary" />}
-        </button>
-      </TooltipTrigger>
-      {/*
-        Left, not below: this cluster sits at the window's right edge, and when
-        the right column is open a tooltip dropping downward lands on that
-        column's native pane — which is a separate view stacked above the
-        renderer, so it would cover the tooltip. Opening sideways keeps the
-        tooltip inside the title-bar band, where no pane exists.
-      */}
-      <TooltipContent side="left">{label}</TooltipContent>
-    </Tooltip>
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={active}
+      data-layout-toggle={action}
+      data-activity-dot={dot ? 'true' : undefined}
+      onClick={onClick}
+      className={cn(
+        // shrink-0: in the sidebar's header (when it is the only column
+        // left) the row is narrow, and the toggles must not be squeezed
+        // while the workspace label can simply truncate instead.
+        'relative flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
+        active && 'bg-accent text-accent-foreground',
+      )}
+    >
+      {children}
+      {dot && <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-primary" />}
+    </button>
   );
 }
 
