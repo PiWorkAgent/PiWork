@@ -428,6 +428,37 @@ export function Composer() {
     };
   }, [handleFilesSelected, setIsDragging]);
 
+  // Clipboard files (a copied screenshot, or files copied in Finder) belong to
+  // the conversation, not to one DOM node: ⌘V with the focus on the message
+  // list — or on nothing at all — still means "attach this here". The input's
+  // own paste handler (composer-input) owns pastes that land inside it and
+  // keeps any text alongside them, so this pass skips it via the prevented
+  // event, and leaves every other editable control (search fields, dialogs)
+  // its own clipboard.
+  useEffect(() => {
+    const onWindowPaste = (event: ClipboardEvent) => {
+      if (event.defaultPrevented) return;
+      const files = Array.from(event.clipboardData?.files ?? []);
+      if (files.length === 0) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest('[data-composer-input]')) return;
+      const active = document.activeElement;
+      const editingElsewhere =
+        active instanceof HTMLElement &&
+        (active.isContentEditable ||
+          active.matches('input, textarea, select') ||
+          active.closest('[role="dialog"], [role="alertdialog"]') != null);
+      if (editingElsewhere) return;
+      event.preventDefault();
+      handleFilesSelected(files);
+      // Put the caret back in the box: the pasted attachment is the start of
+      // a message, so the next keystroke should land next to it.
+      setFocusVersion((v) => v + 1);
+    };
+    window.addEventListener('paste', onWindowPaste);
+    return () => window.removeEventListener('paste', onWindowPaste);
+  }, [handleFilesSelected]);
+
   const handlePreviewAttachment = useCallback(
     (attachment: Attachment) => {
       if (attachment.url) {
