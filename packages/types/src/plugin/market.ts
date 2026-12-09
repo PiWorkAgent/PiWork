@@ -140,3 +140,28 @@ export interface InstallProgress {
   received: number;
   total: number;
 }
+
+/**
+ * What a local plugin package says about itself, read from the package the
+ * user picked.
+ *
+ * A local import has no catalog entry, so the manifest inside the package is
+ * the only description there is: this is what the consent dialog shows, and
+ * the permissions listed here are exactly the ones the host will grant.
+ */
+export interface LocalPackageInfo {
+  id: string;
+  name: string;
+  description?: string;
+  version: string;
+  permissions: string[];
+  /** Protocol version the package declares (see `MarketEntry.apiVersion`). */
+  apiVersion?: number;
+  /** Package size on disk, for display. */
+  size?: number;
+  /**
+   * Version currently installed for this id, or null on a first install.
+   * The install replaces it (and keeps it for rollback, as an update does).
+   */
+  installedVersion?: string | null;
+}

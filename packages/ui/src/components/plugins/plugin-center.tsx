@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, RefreshCw, Trash2, CircleAlert, CircleCheck, Settings2, ChevronDown, Puzzle, Undo2, Search, Info, ExternalLink, PanelRight } from 'lucide-react';
-import type { InstallProgress, MarketEntry, PluginInfo, PluginSettingInfo } from '@pi/types';
+import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react';
+import { Loader2, RefreshCw, Trash2, CircleAlert, CircleCheck, Settings2, ChevronDown, Puzzle, Undo2, Search, Info, ExternalLink, PanelRight, PackagePlus } from 'lucide-react';
+import type { InstallProgress, LocalPackageInfo, MarketEntry, PluginInfo, PluginSettingInfo } from '@pi/types';
 import { describePermission, comparePluginVersions, MIN_SUPPORTED_API_VERSION, PLUGIN_PROTOCOL_VERSION } from '@pi/types';
 import { pluginReadmeKey, usePluginStore } from '@/stores/plugin-store';
 import { instanceIdOfTab, panelIdOfTab, pluginPanelId, usePanelStore } from '@/stores/panel-store';
@@ -17,6 +17,8 @@ import {
 } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { formatBytes } from '@/lib/format';
+import { electronApi } from '@/lib/electron-ipc';
+import { droppedFilePaths, isOsFileDrag } from '@/lib/os-drop';
 
 const SOURCE_LABEL: Record<string, MessageKey> = { dev: '开发', user: '已安装' };
 const STATE_LABEL: Record<string, MessageKey> = {
@@ -598,6 +600,103 @@ function CatalogItem({ entry, onOpenDetails }: { entry: MarketEntry; onOpenDetai
   );
 }
 
+/**
+ * Consent for a local .zip.
+ *
+ * A package the user picked has no market entry, so everything shown here —
+ * name, version, permissions — was read out of the package's own manifest.
+ * The warning says so plainly: nothing verified where the file came from, and
+ * the permissions below are exactly what the host will enforce after install.
+ */
+function LocalInstallDialog({
+  info,
+  onCancel,
+  onInstall,
+}: {
+  info: LocalPackageInfo;
+  onCancel: () => void;
+  /** Resolves to an error message, or null once installed. */
+  onInstall: () => Promise<string | null>;
+}) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !busy) onCancel(); }}>
+      <DialogContent className="max-w-sm" data-plugin-import-dialog={info.id}>
+        <DialogHeader>
+          <DialogTitle className="flex flex-wrap items-center gap-2 pr-6">
+            <span className="truncate">{t('安装本地插件「{name}」', { name: info.name })}</span>
+            <span className="shrink-0 text-xs font-normal text-muted-foreground">v{info.version}</span>
+          </DialogTitle>
+          <DialogDescription className="text-xs">
+            {info.installedVersion
+              ? t('v{version} 将被替换(旧版本保留,可回滚)', { version: info.installedVersion })
+              : t('{id} · 首次安装', { id: info.id })}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="flex max-h-[55vh] flex-col gap-2 overflow-y-auto py-1">
+          {info.description ? (
+            <p className="text-xs text-muted-foreground">{info.description}</p>
+          ) : null}
+          {info.permissions.length > 0 ? (
+            info.permissions.map((permission) => {
+              const meta = describePermission(permission);
+              return (
+                <div key={permission} className="flex items-start gap-2 rounded-md border p-2">
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium">
+                      {meta.label}
+                      <span className="ml-1.5 text-[0.625rem] font-normal text-muted-foreground">{permission}</span>
+                    </div>
+                    <div className="text-xs text-muted-foreground">{meta.description}</div>
+                  </div>
+                </div>
+              );
+            })
+          ) : (
+            <div className="text-xs text-muted-foreground">{t('该插件未声明任何权限。')}</div>
+          )}
+          <div className="flex items-start gap-1.5 rounded-md border border-dashed p-2 text-[0.6875rem] leading-4 text-muted-foreground">
+            <CircleAlert className="mt-0.5 h-3 w-3 shrink-0" />
+            <span>{t('本地安装不经过市场校验,请只安装来源可信的插件包。')}</span>
+          </div>
+          {error ? (
+            <div className="flex items-start gap-1 text-xs text-destructive">
+              <CircleAlert className="mt-0.5 h-3 w-3 shrink-0" />
+              <span className="min-w-0 break-words">{error}</span>
+            </div>
+          ) : null}
+        </div>
+
+        <DialogFooter>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={onCancel}>{t('取消')}</Button>
+          <Button
+            size="sm"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              setError(null);
+              const failure = await onInstall();
+              // On success the parent drops this item from the queue and the
+              // dialog unmounts; only a failure keeps it on screen.
+              if (failure) {
+                setBusy(false);
+                setError(failure);
+              }
+            }}
+          >
+            {busy ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : null}
+            {t('确认安装')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function InstallButton({
   entry, phase, progress, installed, updatable, onInstall, onCancel,
 }: {
@@ -700,6 +799,12 @@ function InstallButton({
   );
 }
 
+/** A local package the user picked, waiting for consent. */
+interface PendingImport {
+  path: string;
+  info: LocalPackageInfo;
+}
+
 /**
  * Plugin center — two sections over one join of installed × market:
  * 「已安装」 first (enable / disable / uninstall / update), then「市场可用」
@@ -709,6 +814,11 @@ function InstallButton({
  * from under you. An empty query shows everything, which is what a fresh
  * install needs: zero installed plugins opens straight onto a browsable
  * market instead of an empty list behind a search box.
+ *
+ * A third source sits above both sections: a local .zip (dropped here or
+ * picked from disk), installed through the same staging → validate → atomic
+ * replace pipeline, with consent built from the package's own manifest — a
+ * machine that cannot reach the market can still install what it already has.
  */
 export function PluginCenter() {
   const { t } = useI18n();
@@ -719,8 +829,14 @@ export function PluginCenter() {
   const registryUrl = usePluginStore((s) => s.registryUrl);
   const loadCatalog = usePluginStore((s) => s.loadCatalog);
   const installPhases = usePluginStore((s) => s.installPhases);
+  const inspectLocalPlugin = usePluginStore((s) => s.inspectLocalPlugin);
+  const installFromFile = usePluginStore((s) => s.installFromFile);
   const [query, setQuery] = useState('');
   const [details, setDetails] = useState<DetailsTarget | null>(null);
+  const [pendingImports, setPendingImports] = useState<PendingImport[]>([]);
+  const [importErrors, setImportErrors] = useState<string[]>([]);
+  const [dropActive, setDropActive] = useState(false);
+  const dropDepth = useRef(0);
   const frozenRef = useRef(false);
 
   useEffect(() => {
@@ -728,31 +844,116 @@ export function PluginCenter() {
   }, [loadCatalog]);
 
   /**
-   * Freeze BEFORE the dialog paints. A window-spanning dialog over a live
-   * native pane is covered by it (CLAUDE.md); the frozen bitmap is what the
-   * pane shows instead. Freezing afterwards would flash the real view.
+   * Freeze BEFORE a window-spanning dialog paints. A dialog over a live native
+   * pane is covered by it (CLAUDE.md); the frozen bitmap is what the pane shows
+   * instead. Freezing afterwards would flash the real view. The column stays
+   * frozen while ANY such dialog is open (details or an import consent) and
+   * thaws when the last one closes — the effect below reads exactly that.
    */
-  const showDetails = async (target: DetailsTarget) => {
+  const ensureFrozen = async () => {
+    if (frozenRef.current) return;
     await freezeSlots(openNativeSlotIds());
     frozenRef.current = true;
+  };
+
+  const showDetails = async (target: DetailsTarget) => {
+    await ensureFrozen();
     setDetails(target);
   };
 
-  const closeDetails = () => {
-    setDetails(null);
-    if (frozenRef.current) {
-      frozenRef.current = false;
-      clearFreeze();
-    }
-  };
+  const closeDetails = () => setDetails(null);
 
-  // Switching away with the dialog open must not leave the column frozen.
+  const dialogsOpen = details !== null || pendingImports.length > 0;
+  useEffect(() => {
+    if (dialogsOpen || !frozenRef.current) return;
+    frozenRef.current = false;
+    clearFreeze();
+  }, [dialogsOpen]);
+
+  // Switching away with a dialog open must not leave the column frozen.
   useEffect(
     () => () => {
       if (frozenRef.current) clearFreeze();
     },
     [],
   );
+
+  /**
+   * Inspect every dropped/picked path, then open consent for the ones that are
+   * actually plugin packages. A bad file is reported in place instead of
+   * being silently skipped — "I dropped it and nothing happened" is the
+   * failure mode this list exists to prevent.
+   */
+  const handleImportPaths = async (paths: string[]) => {
+    if (paths.length === 0) return;
+    const accepted: PendingImport[] = [];
+    const errors: string[] = [];
+    for (const source of [...new Set(paths)]) {
+      const result = await inspectLocalPlugin(source);
+      if (result.ok && result.info) {
+        accepted.push({ path: source, info: result.info });
+      } else {
+        errors.push(
+          t('无法读取「{name}」:{error}', {
+            name: source.split(/[\\/]/).pop() || source,
+            error: result.error ?? t('未知错误'),
+          }),
+        );
+      }
+    }
+    setImportErrors([...new Set(errors)]);
+    if (accepted.length === 0) return;
+    // The consent dialog spans the window; freeze first so nothing flashes.
+    setDetails(null);
+    await ensureFrozen();
+    setPendingImports((current) => [...current, ...accepted]);
+  };
+
+  const pickPackage = async () => {
+    const api = electronApi();
+    if (!api) return;
+    try {
+      const result = (await api.invoke('pi:dialog:openFile', {
+        filters: [{ name: t('插件包 (.zip)'), extensions: ['zip'] }],
+        properties: ['openFile', 'multiSelections'],
+      })) as { canceled?: boolean; filePaths?: string[] } | undefined;
+      if (!result || result.canceled) return;
+      await handleImportPaths(result.filePaths ?? []);
+    } catch (err) {
+      setImportErrors([err instanceof Error ? err.message : String(err)]);
+    }
+  };
+
+  // OS file drops land on the panel body (this is a DOM host panel, not a
+  // native view). Every handler stops propagation: the panel host's own drop
+  // target would otherwise open the zip as a preview instead of importing it.
+  const onDragEnter = (event: ReactDragEvent<HTMLElement>) => {
+    if (!isOsFileDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dropDepth.current += 1;
+    setDropActive(true);
+  };
+  const onDragOver = (event: ReactDragEvent<HTMLElement>) => {
+    if (!isOsFileDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = 'copy';
+  };
+  const onDragLeave = (event: ReactDragEvent<HTMLElement>) => {
+    if (!isOsFileDrag(event.dataTransfer)) return;
+    event.stopPropagation();
+    dropDepth.current = Math.max(0, dropDepth.current - 1);
+    if (dropDepth.current === 0) setDropActive(false);
+  };
+  const onDrop = (event: ReactDragEvent<HTMLElement>) => {
+    if (!isOsFileDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dropDepth.current = 0;
+    setDropActive(false);
+    void handleImportPaths(droppedFilePaths(event.dataTransfer));
+  };
 
   const q = query.trim().toLowerCase();
   const searching = q.length > 0;
@@ -783,7 +984,24 @@ export function PluginCenter() {
   }, [catalog, installed, searching, q]);
 
   return (
-    <div className="h-full overflow-auto p-3" data-panel-kind="plugin-center">
+    <div
+      className={cn(
+        'relative h-full overflow-auto p-3',
+        dropActive && 'ring-2 ring-inset ring-primary/40',
+      )}
+      data-panel-kind="plugin-center"
+      onDragEnter={onDragEnter}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
+      {/* Sticky, so the feedback stays visible wherever the list is scrolled. */}
+      {dropActive ? (
+        <div className="sticky top-0 z-20 -mx-3 -mt-3 mb-2 bg-primary/10 px-3 py-2 text-center text-xs font-medium text-primary backdrop-blur">
+          {t('松开以安装插件包')}
+        </div>
+      ) : null}
+
       <div className="mb-2 flex items-center justify-between">
         <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('插件中心')}</h3>
         <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => loadCatalog(true)} aria-label={t('刷新市场')}>
@@ -810,6 +1028,42 @@ export function PluginCenter() {
           data-market-search
         />
       </div>
+
+      {/* Local import: a plugin repo's release zip is the same artifact the
+          market installs, so a file the user already has needs no market. */}
+      <button
+        type="button"
+        onClick={() => void pickPackage()}
+        data-plugin-import
+        title={t('也可以把插件 .zip 直接拖进来')}
+        className={cn(
+          'mb-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed py-2 text-xs transition-colors',
+          dropActive
+            ? 'border-primary bg-primary/10 text-primary'
+            : 'text-muted-foreground hover:bg-accent/40 hover:text-foreground',
+        )}
+      >
+        <PackagePlus className="h-3.5 w-3.5" />
+        {t('从本地 .zip 安装插件(也可拖入)')}
+      </button>
+
+      {importErrors.length > 0 ? (
+        <div className="mb-2 rounded-lg border border-destructive/40 p-2" data-plugin-import-errors>
+          {importErrors.map((message) => (
+            <div key={message} className="flex items-start gap-1 text-[0.6875rem] leading-4 text-destructive">
+              <CircleAlert className="mt-0.5 h-3 w-3 shrink-0" />
+              <span className="min-w-0 break-words">{message}</span>
+            </div>
+          ))}
+          <button
+            type="button"
+            className="mt-1 text-[0.6875rem] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+            onClick={() => setImportErrors([])}
+          >
+            {t('知道了')}
+          </button>
+        </div>
+      ) : null}
 
       {visibleInstalled.length > 0 && (
         <section className="mb-3">
@@ -872,6 +1126,21 @@ export function PluginCenter() {
           {t('安装进行中:{names}', { names: Object.keys(installPhases).join(', ') })}
         </div>
       )}
+
+      {pendingImports[0] ? (
+        <LocalInstallDialog
+          info={pendingImports[0].info}
+          onCancel={() => setPendingImports((current) => current.slice(1))}
+          onInstall={async () => {
+            const item = pendingImports[0];
+            if (!item) return null;
+            const result = await installFromFile(item.path, item.info.id);
+            if (!result.ok) return result.error ?? t('安装失败');
+            setPendingImports((current) => current.slice(1));
+            return null;
+          }}
+        />
+      ) : null}
 
       {details ? <PluginDetailsDialog target={details} onClose={closeDetails} /> : null}
     </div>

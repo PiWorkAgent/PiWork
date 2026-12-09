@@ -388,6 +388,12 @@ const pluginBridge = (() => {
         ipcRenderer.invoke('pi:plugin:market:readme', { pluginId, lang }),
       install: (pluginId: string): Promise<{ ok: boolean; error?: string }> =>
         ipcRenderer.invoke('pi:plugin:market:install', { pluginId }),
+      /** Read a local .zip's manifest (consent dialog) — installs nothing. */
+      inspectLocal: (path: string): Promise<unknown> =>
+        ipcRenderer.invoke('pi:plugin:local:inspect', { path }),
+      /** Install a local .zip the user picked. */
+      installLocal: (path: string): Promise<{ ok: boolean; error?: string; pluginId?: string }> =>
+        ipcRenderer.invoke('pi:plugin:local:install', { path }),
       /** Abort an in-flight download (plugin center's 取消). */
       cancel: (pluginId: string): Promise<{ ok: boolean; error?: string }> =>
         ipcRenderer.invoke('pi:plugin:market:cancel-install', { pluginId }),

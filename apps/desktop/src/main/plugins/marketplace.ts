@@ -1,9 +1,9 @@
 import { net } from 'electron';
 import AdmZip from 'adm-zip';
 import { createHash } from 'crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'fs';
 import { join, dirname, isAbsolute } from 'path';
-import type { MarketEntry, MarketIndex, PluginManifest } from '@pi/types';
+import type { LocalPackageInfo, MarketEntry, MarketIndex, PluginManifest } from '@pi/types';
 import { MIN_SUPPORTED_API_VERSION, PLUGIN_PROTOCOL_VERSION } from '@pi/types';
 import type { PluginRegistry } from './registry';
 import { satisfiesVersion } from './semver';
@@ -103,6 +103,91 @@ export function undeclaredPermissions(
 ): string[] {
   const declared = new Set(entryPermissions ?? []);
   return [...new Set(manifestPermissions ?? [])].filter((p) => !declared.has(p)).sort();
+}
+
+/**
+ * Read a plugin package's manifest without extracting anything.
+ *
+ * Same layout rule as `findPluginRoot`: `manifest.json` at the zip root, or
+ * under a single wrapping directory. Reading it in place is what lets the
+ * plugin center show the package's real name, version and permissions BEFORE
+ * a byte lands in the plugins root — a local package has no catalog entry to
+ * describe it, so the manifest is the only source for the consent dialog.
+ *
+ * Returns the manifest and the package-relative root prefix (`''` or the
+ * wrapper directory, no trailing slash), which the caller needs to resolve
+ * `backend` and other relative paths inside the archive.
+ */
+export function readManifestFromZip(bytes: Buffer): { manifest: PluginManifest; root: string } {
+  return zipManifest(new AdmZip(bytes));
+}
+
+function zipManifest(zip: AdmZip): { manifest: PluginManifest; root: string } {
+  const manifests = new Map<string, AdmZip.IZipEntry>();
+  for (const entry of zip.getEntries()) {
+    if (entry.isDirectory) continue;
+    const name = entry.entryName.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (name === 'manifest.json') {
+      manifests.set('', entry);
+      continue;
+    }
+    const wrapped = /^([^/]+)\/manifest\.json$/.exec(name);
+    // Finder's `__MACOSX/` sidecar is not a second plugin root.
+    if (wrapped && wrapped[1] !== '__MACOSX') manifests.set(wrapped[1], entry);
+  }
+  if (manifests.size === 0) throw new Error('插件包里没有 manifest.json');
+  if (manifests.size > 1) throw new Error('插件包里有多个 manifest.json(应当只有一个插件根目录)');
+
+  const [root, entry] = [...manifests.entries()][0];
+  let manifest: PluginManifest;
+  try {
+    manifest = JSON.parse(entry.getData().toString('utf-8')) as PluginManifest;
+  } catch {
+    throw new Error('插件包的 manifest.json 不是合法的 JSON');
+  }
+  if (!manifest || typeof manifest !== 'object') {
+    throw new Error('插件包的 manifest.json 不是一个对象');
+  }
+  return { manifest, root };
+}
+
+/** Whether a package contains `rel` resolved against its (possibly wrapped) root. */
+function zipHasEntry(zip: AdmZip, root: string, rel: string): boolean {
+  const normalised = rel.replace(/\\/g, '/').replace(/^\.\//, '');
+  return zip.getEntry(root ? `${root}/${normalised}` : normalised) !== null;
+}
+
+/**
+ * Everything a package must satisfy to run on this host, independent of where
+ * it came from: identity safe as a path segment, protocol and engine ranges.
+ * The catalog path checks the same things against the entry it downloaded.
+ */
+export function validateManifestForHost(manifest: PluginManifest, appVersion: string): void {
+  // `id` becomes a directory name in the plugins root and `version` a staging
+  // segment; both are untrusted input in a package a user picked.
+  if (!isSafePluginId(manifest.id)) {
+    throw new Error(`manifest id 不合法: ${JSON.stringify(manifest.id)}`);
+  }
+  if (!isSafePluginVersion(manifest.version)) {
+    throw new Error(`manifest version 不合法: ${JSON.stringify(manifest.version)}`);
+  }
+  const range = manifest.engines?.[HOST_ENGINE_KEY];
+  if (range && !satisfiesVersion(appVersion, range)) {
+    throw new Error(
+      `"${manifest.id}" ${manifest.version} requires ${HOST_ENGINE_KEY} ${range}, host is ${appVersion}`,
+    );
+  }
+  const declared = manifest.apiVersion;
+  if (
+    declared !== undefined &&
+    (declared < MIN_SUPPORTED_API_VERSION || declared > PLUGIN_PROTOCOL_VERSION)
+  ) {
+    throw new Error(
+      declared < MIN_SUPPORTED_API_VERSION
+        ? `"${manifest.id}" ${manifest.version} targets protocol ${declared}, this host supports ${MIN_SUPPORTED_API_VERSION}–${PLUGIN_PROTOCOL_VERSION} — the plugin is too old, update the plugin`
+        : `"${manifest.id}" ${manifest.version} targets protocol ${declared}, this host supports ${MIN_SUPPORTED_API_VERSION}–${PLUGIN_PROTOCOL_VERSION} — update the app`,
+    );
+  }
 }
 
 /**
@@ -382,30 +467,10 @@ export class PluginMarketplace {
       throw new Error(`backend entry "${manifest.backend}" missing in package`);
     }
 
-    // engines negotiation — refuse before touching the plugins root.
-    const appVersion = this.registry.appVersion;
-    const range = manifest.engines?.[HOST_ENGINE_KEY];
-    if (range && !satisfiesVersion(appVersion, range)) {
-      throw new Error(
-        `"${manifest.id}" ${manifest.version} requires ${HOST_ENGINE_KEY} ${range}, host is ${appVersion}`,
-      );
-    }
-
-    // apiVersion negotiation — the same range the registry scan enforces,
-    // applied here so an out-of-range plugin fails at INSTALL time with a
-    // message saying which side has to move, instead of landing as an inert
-    // "incompatible" entry the user has to uninstall again.
-    const declared = manifest.apiVersion;
-    if (
-      declared !== undefined &&
-      (declared < MIN_SUPPORTED_API_VERSION || declared > PLUGIN_PROTOCOL_VERSION)
-    ) {
-      throw new Error(
-        declared < MIN_SUPPORTED_API_VERSION
-          ? `"${manifest.id}" ${manifest.version} targets protocol ${declared}, this host supports ${MIN_SUPPORTED_API_VERSION}–${PLUGIN_PROTOCOL_VERSION} — the plugin is too old, update the plugin`
-          : `"${manifest.id}" ${manifest.version} targets protocol ${declared}, this host supports ${MIN_SUPPORTED_API_VERSION}–${PLUGIN_PROTOCOL_VERSION} — update the app`,
-      );
-    }
+    // engines + apiVersion negotiation — refuse before touching the plugins
+    // root. The same checks the local-import path applies; the manifest is
+    // the authority either way.
+    validateManifestForHost(manifest, this.registry.appVersion);
 
     return { stagedDir: root, manifest };
   }
@@ -424,6 +489,100 @@ export class PluginMarketplace {
     );
     if (withManifest.length === 1) return join(extractDir, withManifest[0].name);
     return null;
+  }
+
+  /**
+   * Whether `source` is a local package this installer accepts, returning its
+   * size. A folder is refused with a message saying what to drop instead:
+   * importing a checkout is the dev-root workflow (`PI_DEV_PLUGINS`), not an
+   * install, and copying one into the user root would ship its node_modules
+   * and src/ as runtime payload.
+   */
+  private localPackageSize(source: string): number {
+    let stat: ReturnType<typeof statSync>;
+    try {
+      stat = statSync(source);
+    } catch {
+      throw new Error(`找不到插件包: ${source}`);
+    }
+    if (stat.isDirectory()) {
+      throw new Error('请选择 .zip 插件包(插件目录请用 PI_DEV_PLUGINS 作为开发副本加载)');
+    }
+    if (!stat.isFile()) throw new Error(`不是文件: ${source}`);
+    if (!/\.zip$/i.test(source)) throw new Error('只支持 .zip 格式的插件包');
+    return stat.size;
+  }
+
+  /** Open a local package, turning "not a zip" into a message a user can act on. */
+  private openLocalZip(source: string): AdmZip {
+    const bytes = readFileSync(source);
+    try {
+      return new AdmZip(bytes);
+    } catch {
+      throw new Error('不是有效的 .zip 文件(可能已损坏或不是 zip)');
+    }
+  }
+
+  /**
+   * Describe a local package for the consent dialog, without writing anything.
+   *
+   * There is no catalog entry and no sha256 here — the user chose the bytes.
+   * The manifest inside the package is both the description the dialog shows
+   * and (after install) the permission set the host enforces, so the two
+   * cannot disagree the way a third-party catalog entry could.
+   */
+  inspectLocalPackage(source: string): LocalPackageInfo {
+    const size = this.localPackageSize(source);
+    const zip = this.openLocalZip(source);
+    const { manifest, root } = zipManifest(zip);
+    validateManifestForHost(manifest, this.registry.appVersion);
+    if (manifest.backend && !zipHasEntry(zip, root, manifest.backend)) {
+      throw new Error(`manifest 指向的后端入口 "${manifest.backend}" 不在包里`);
+    }
+    return {
+      id: manifest.id,
+      name: manifest.name,
+      description: manifest.description,
+      version: manifest.version,
+      permissions: [...new Set(manifest.permissions ?? [])],
+      apiVersion: manifest.apiVersion,
+      size,
+      installedVersion: this.registry.get(manifest.id)?.manifest.version ?? null,
+    };
+  }
+
+  /**
+   * Extract a local package into `.staging`, validate it, and return the dir
+   * ready for `commitInstall`.
+   *
+   * Same guarantees as the catalog path (atomic replace, host/protocol checks,
+   * a backend that exists), minus the sha256 — a local file has no index to be
+   * checked against. The staging directory is named from a random suffix, not
+   * from the manifest, because the manifest is untrusted until it has been
+   * validated and must not become a path segment before that.
+   */
+  async stageInstallLocal(
+    source: string,
+    onPhase?: (phase: 'installing') => void,
+  ): Promise<{ stagedDir: string; manifest: PluginManifest }> {
+    this.localPackageSize(source);
+    onPhase?.('installing');
+    const zip = this.openLocalZip(source);
+
+    const stagingRoot = join(this.registry.pluginsRoot, '.staging');
+    const extractDir = join(stagingRoot, `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    rmSync(extractDir, { recursive: true, force: true });
+    mkdirSync(extractDir, { recursive: true });
+    zip.extractAllTo(extractDir, true);
+
+    const root = this.findPluginRoot(extractDir);
+    if (!root) throw new Error('插件包里没有 manifest.json');
+    const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf-8')) as PluginManifest;
+    validateManifestForHost(manifest, this.registry.appVersion);
+    if (manifest.backend && !existsSync(join(root, manifest.backend))) {
+      throw new Error(`manifest 指向的后端入口 "${manifest.backend}" 不在包里`);
+    }
+    return { stagedDir: root, manifest };
   }
 
   /** Atomically move a staged dir into the user plugins root. */

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type {
   InstallPhase,
   InstallProgress,
+  LocalPackageInfo,
   MarketEntry,
   PluginEvent,
   PluginInfo,
@@ -15,6 +16,10 @@ import { t } from '@/i18n';
 export interface PluginMarketBridge {
   catalog: (force?: boolean) => Promise<{ ok: boolean; plugins: MarketEntry[]; error?: string; registryUrl?: string }>;
   install: (pluginId: string) => Promise<{ ok: boolean; error?: string; canceled?: boolean }>;
+  /** Read a local .zip's manifest for the consent dialog (installs nothing). */
+  inspectLocal: (path: string) => Promise<{ ok: boolean; info?: LocalPackageInfo; error?: string }>;
+  /** Install a local .zip the user picked. */
+  installLocal: (path: string) => Promise<{ ok: boolean; error?: string; pluginId?: string }>;
   /** Abort an in-flight download (plugin center's 取消). */
   cancel: (pluginId: string) => Promise<{ ok: boolean; error?: string }>;
   uninstall: (pluginId: string, keepData?: boolean) => Promise<{ ok: boolean; error?: string }>;
@@ -120,6 +125,16 @@ export interface PluginStoreState {
    */
   checkForUpdates: () => Promise<number>;
   installPlugin: (pluginId: string) => Promise<boolean>;
+  /**
+   * Read a local plugin package's manifest, so the consent dialog can show
+   * its real name, version and permissions before anything is installed.
+   */
+  inspectLocalPlugin: (path: string) => Promise<{ ok: boolean; info?: LocalPackageInfo; error?: string }>;
+  /**
+   * Install a local .zip. `pluginId` comes from `inspectLocalPlugin` and keys
+   * the phase/error maps; main reads the authoritative id from the package.
+   */
+  installFromFile: (path: string, pluginId: string) => Promise<{ ok: boolean; error?: string }>;
   uninstallPlugin: (pluginId: string, keepData?: boolean) => Promise<boolean>;
   /**
    * Put an upgraded plugin's previous version back. Reusing `installPlugin` on
@@ -338,6 +353,55 @@ export const usePluginStore = create<PluginStoreState>()((set, get) => ({
       await get().loadCatalog(true);
     }
     return res.ok;
+  },
+
+  inspectLocalPlugin: async (filePath) => {
+    const bridge = getPluginBridge();
+    if (!bridge) return { ok: false, error: t('当前环境不支持插件市场') };
+    try {
+      return await bridge.market.inspectLocal(filePath);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+
+  installFromFile: async (filePath, pluginId) => {
+    const bridge = getPluginBridge();
+    if (!bridge) return { ok: false, error: t('当前环境不支持插件市场') };
+    // `installing` rather than `downloading`: the bytes are already local, and
+    // a percentage would be a lie. Progress events from main replace it with
+    // `activating` once the package is in place.
+    set((s) => ({
+      installPhases: { ...s.installPhases, [pluginId]: 'installing' },
+      marketErrors: { ...s.marketErrors, [pluginId]: undefined },
+    }));
+    let res: { ok: boolean; error?: string; pluginId?: string };
+    try {
+      res = await bridge.market.installLocal(filePath);
+    } catch (err) {
+      res = { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+    // The id main read from the manifest is authoritative; if it differs from
+    // the inspected one (a package swapped between the two calls), the phase
+    // was keyed under the stale id.
+    const failedId = res.pluginId ?? pluginId;
+    set((s) => {
+      const phases = { ...s.installPhases };
+      delete phases[pluginId];
+      delete phases[failedId];
+      return {
+        installPhases: phases,
+        marketErrors: res.ok
+          ? s.marketErrors
+          : { ...s.marketErrors, [failedId]: res.error },
+      };
+    });
+    if (res.ok) {
+      await get().loadPlugins();
+      await get().loadCatalog(true);
+      return { ok: true };
+    }
+    return { ok: false, error: res.error };
   },
 
   cancelInstall: async (pluginId) => {

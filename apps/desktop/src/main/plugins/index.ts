@@ -5,6 +5,7 @@ import type {
   CapabilityCallMessage,
   InstallPhase,
   InstallResult,
+  LocalPackageInfo,
   MarketEntry,
   PluginEvent,
   PluginInfo,
@@ -721,39 +722,9 @@ export class PluginSystem {
       );
       this.marketplace.commitInstall(stagedDir, pluginId);
 
-      // Re-scan (picks up the new dir), then activate.
-      this.registry.scan();
-      this.refreshRuntimeStates();
-      await this.activateResolved(pluginId);
-
-      // activate() reports failure through registry state instead of throwing.
-      // An update whose new version cannot start is worth undoing on the spot:
-      // the alternative is a plugin that reads "错误" until the user finds the
-      // rollback button, and the working copy is already sitting in `.previous`.
-      if (
-        shouldAutoRollback({
-          previousVersion,
-          attemptedVersion: entry.version,
-          state: this.registry.get(pluginId)?.state,
-          hasPreviousCopy: this.registry.getPreviousVersion(pluginId) !== undefined,
-        })
-      ) {
-        const failedVersion = entry.version;
-        // The registry still holds the activation error; the rollback re-scan
-        // below replaces this entry, so read it first.
-        const failure = this.registry.get(pluginId)?.error;
-        // rollback() stops the failed backend, swaps the directories back and
-        // reactivates, emitting plugins-changed for the plugin center.
-        const rollback = await this.rollback(pluginId);
-        const restoredVersion = this.registry.get(pluginId)?.manifest.version ?? '?';
-        const restoredUp = rollback.ok && this.registry.get(pluginId)?.state === 'active';
-        const reason = failure ? ` (${failure})` : '';
-        const message = restoredUp
-          ? `"${pluginId}" ${failedVersion} did not start${reason} — rolled back to ${restoredVersion}`
-          : `"${pluginId}" ${failedVersion} did not start${reason}, and rolling back to ${restoredVersion} did not bring it up either`;
-        console.warn(`[plugins] install ${pluginId}@${failedVersion}: ${message}`);
-        return { ok: false, error: message, pluginId };
-      }
+      // Re-scan, activate, and undo the swap when the new version cannot start.
+      const failed = await this.finishInstall(pluginId, entry.version, previousVersion);
+      if (failed) return failed;
 
       console.log(`[plugins] installed ${pluginId}@${entry.version}`);
       this.emitEvent({ type: 'plugins-changed' });
@@ -778,6 +749,105 @@ export class PluginSystem {
         this.installAborts.delete(pluginId);
       }
     }
+  }
+
+  /**
+   * Describe a local .zip the user picked, for the plugin center's consent
+   * dialog. Reads the manifest in place — nothing is written or installed.
+   */
+  inspectLocalPackage(source: string): LocalPackageInfo {
+    return this.marketplace.inspectLocalPackage(source);
+  }
+
+  /**
+   * Install (or update) a plugin from a local .zip — the plugin center's
+   * drag-and-drop / file-picker path.
+   *
+   * Same staging → validate → atomic replace → activate pipeline as the
+   * market, minus the download and the catalog's sha256: a local file has no
+   * index to verify against, and its manifest is what the consent dialog
+   * showed. Everything else still applies — the id must be path-safe, the
+   * protocol and engine ranges must match, the backend must exist, and an
+   * update whose new version cannot start is rolled back on the spot.
+   */
+  async installFromFile(
+    source: string,
+    onPhase?: (phase: InstallPhase, pluginId: string) => void,
+  ): Promise<InstallResult> {
+    let pluginId: string | undefined;
+    try {
+      const { stagedDir, manifest } = await this.marketplace.stageInstallLocal(source);
+      pluginId = manifest.id;
+      const previousVersion = this.registry.get(pluginId)?.manifest.version ?? null;
+      onPhase?.('installing', pluginId);
+
+      // Stop the running backend before replacing files.
+      this.stopPlugin(pluginId);
+      this.marketplace.commitInstall(stagedDir, pluginId);
+
+      onPhase?.('activating', pluginId);
+      const failed = await this.finishInstall(pluginId, manifest.version, previousVersion);
+      if (failed) return failed;
+
+      console.log(`[plugins] installed ${pluginId}@${manifest.version} from ${source}`);
+      this.emitEvent({ type: 'plugins-changed' });
+      this.onExtensionsChanged?.();
+      return { ok: true, pluginId };
+    } catch (err) {
+      // Only after the package was identified can the previous copy be the
+      // thing to restore; before that nothing was stopped or replaced.
+      if (pluginId) await this.restoreAfterFailedInstall(pluginId);
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`[plugins] local install ${source} failed:`, message);
+      this.emitEvent({ type: 'plugins-changed' });
+      return { ok: false, error: message, pluginId };
+    }
+  }
+
+  /**
+   * The shared tail of every install: re-scan so the registry describes what
+   * is on disk, activate, and auto-rollback a version that will not start.
+   *
+   * activate() reports failure through registry state instead of throwing. An
+   * update whose new version cannot run is worth undoing on the spot: the
+   * alternative is a plugin that reads "错误" until the user finds the
+   * rollback button, and the working copy is already sitting in `.previous`.
+   *
+   * Returns the failure as an InstallResult, or null on success.
+   */
+  private async finishInstall(
+    pluginId: string,
+    attemptedVersion: string,
+    previousVersion: string | null,
+  ): Promise<InstallResult | null> {
+    this.registry.scan();
+    this.refreshRuntimeStates();
+    await this.activateResolved(pluginId);
+
+    if (
+      shouldAutoRollback({
+        previousVersion,
+        attemptedVersion,
+        state: this.registry.get(pluginId)?.state,
+        hasPreviousCopy: this.registry.getPreviousVersion(pluginId) !== undefined,
+      })
+    ) {
+      // The registry still holds the activation error; the rollback re-scan
+      // below replaces this entry, so read it first.
+      const failure = this.registry.get(pluginId)?.error;
+      // rollback() stops the failed backend, swaps the directories back and
+      // reactivates, emitting plugins-changed for the plugin center.
+      const rollback = await this.rollback(pluginId);
+      const restoredVersion = this.registry.get(pluginId)?.manifest.version ?? '?';
+      const restoredUp = rollback.ok && this.registry.get(pluginId)?.state === 'active';
+      const reason = failure ? ` (${failure})` : '';
+      const message = restoredUp
+        ? `"${pluginId}" ${attemptedVersion} did not start${reason} — rolled back to ${restoredVersion}`
+        : `"${pluginId}" ${attemptedVersion} did not start${reason}, and rolling back to ${restoredVersion} did not bring it up either`;
+      console.warn(`[plugins] install ${pluginId}@${attemptedVersion}: ${message}`);
+      return { ok: false, error: message, pluginId };
+    }
+    return null;
   }
 
   /** Abort an in-flight install/download (the plugin center's 取消 button). */

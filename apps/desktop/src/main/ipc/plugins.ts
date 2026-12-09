@@ -17,6 +17,8 @@ import { hostWindowOf } from './guard';
  *   pi:plugin:market:readme   → PluginReadmeResult (market entry, GitHub tag)
  *   pi:plugin:market:install  → InstallResult (phases/progress pushed as events)
  *   pi:plugin:market:cancel-install → abort an in-flight install
+ *   pi:plugin:local:inspect   → LocalPackageInfo (manifest read in place)
+ *   pi:plugin:local:install   → InstallResult (a .zip the user picked)
  *   pi:plugin:uninstall       → InstallResult
  *   pi:plugin:set-enabled     → InstallResult
  *   pi:plugin:event           ← push channel (status/state/plugins-changed/install-phase)
@@ -205,6 +207,31 @@ export function registerPluginIpcHandlers(
     const pluginId = payload?.pluginId;
     if (!pluginId) return { ok: false, error: 'missing pluginId' };
     return { ok: system.cancelInstall(pluginId) };
+  });
+
+  // Local package import: the renderer can read neither the filesystem nor a
+  // dropped file's bytes, so it hands main a path (from the picker or the OS
+  // drop's `pathForFile`) and main reads and validates the package there.
+  // Inspect runs BEFORE the consent dialog: it is what the dialog describes.
+  ipcMain.handle('pi:plugin:local:inspect', (_event, payload: { path?: string }) => {
+    const filePath = payload?.path;
+    if (!filePath) return { ok: false, error: 'missing path' };
+    try {
+      return { ok: true, info: system.inspectLocalPackage(filePath) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('pi:plugin:local:install', async (_event, payload: { path?: string }) => {
+    const filePath = payload?.path;
+    if (!filePath) return { ok: false, error: 'missing path' };
+    // The plugin id is only known once the manifest is read, so the phase
+    // event carries it (unlike the market path, where the caller supplied it).
+    const pushPhase = (phase: InstallPhase, pluginId: string) => {
+      windows?.broadcast('pi:plugin:event', { type: 'install-phase', pluginId, phase });
+    };
+    return system.installFromFile(filePath, pushPhase);
   });
 
   ipcMain.handle('pi:plugin:uninstall', async (_event, payload: { pluginId?: string; keepData?: boolean }) => {

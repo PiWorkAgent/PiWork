@@ -148,7 +148,7 @@ The web app does not load plugins: browser automation, document previews, and si
 
 ### Plugin center
 
-Open **Plugin Center** in the right panel to browse the marketplace, install / update / roll back, confirm permissions, and enable or disable installed plugins. Installed plugins appear in the **Open plugin** menu: a panel is a web page inside the plugin package, hosted in the right panel by the app; the backend process is started, supervised, and restarted by the host.
+Open **Plugin Center** in the right panel to browse the marketplace, install / update / roll back, confirm permissions, and enable or disable installed plugins. You can also drop a local `.zip` plugin package into the plugin center (or click **Install a plugin from a local .zip**): the app reads the manifest inside the package and still asks for permission confirmation. Installed plugins appear in the **Open plugin** menu: a panel is a web page inside the plugin package, hosted in the right panel by the app; the backend process is started, supervised, and restarted by the host.
 
 ![Plugin center](./assets/plugin-center.png)
 
