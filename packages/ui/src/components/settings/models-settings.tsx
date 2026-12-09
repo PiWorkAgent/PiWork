@@ -1,7 +1,7 @@
 import { useState, useCallback, useRef, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ProviderAuthRow } from '@pi/types';
-import { AlertCircle, EyeIcon, FileText, Loader2, RefreshCw } from 'lucide-react';
+import { AlertCircle, Eye, EyeIcon, EyeOff, FileText, Loader2, RefreshCw } from 'lucide-react';
 import { useSDK } from '@/hooks/use-sdk';
 import { useI18n } from '@/i18n';
 import { Button } from '@/components/ui/button';
@@ -125,6 +125,11 @@ export function ModelsSettingsPage() {
     name: string;
     data: ProviderEntry;
   }>({ open: false, editMode: false, originalName: '', name: '', data: { ...DEFAULT_PROVIDER } });
+
+  // The API key renders masked by default; the eye beside it is opt-in, and
+  // closing the dialog puts it back so a reopened dialog never shows a secret
+  // until asked.
+  const [providerKeyVisible, setProviderKeyVisible] = useState(false);
 
   // Provider-advertised models for the add/edit-model dialog. `models: null`
   // means "not fetched (yet)", which is distinct from a successful empty list.
@@ -523,8 +528,15 @@ export function ModelsSettingsPage() {
       </AlertDialog>
 
       {/* Provider dialog */}
-      <Dialog open={providerDialog.open} onOpenChange={(open) => !open && setProviderDialog({ open: false, editMode: false, originalName: '', name: '', data: { ...DEFAULT_PROVIDER } })}>
-        <DialogContent className="max-w-md">
+      <Dialog
+        open={providerDialog.open}
+        onOpenChange={(open) => {
+          if (open) return;
+          setProviderKeyVisible(false);
+          setProviderDialog({ open: false, editMode: false, originalName: '', name: '', data: { ...DEFAULT_PROVIDER } });
+        }}
+      >
+        <DialogContent className="max-w-xl">
           <DialogHeader>
             <DialogTitle>{providerDialog.editMode ? t('编辑服务商') : t('添加服务商')}</DialogTitle>
             <DialogDescription>
@@ -615,13 +627,29 @@ export function ModelsSettingsPage() {
             </div>
             <div>
               <Label htmlFor="providerApiKey">API Key *</Label>
-              <Input
-                id="providerApiKey"
-                type="password"
-                placeholder="sk-..."
-                value={providerDialog.data.apiKey}
-                onChange={(e) => setProviderDialog((d) => ({ ...d, data: { ...d.data, apiKey: e.target.value } }))}
-              />
+              <div className="relative">
+                <Input
+                  id="providerApiKey"
+                  type={providerKeyVisible ? 'text' : 'password'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="pr-9 font-mono"
+                  placeholder="sk-..."
+                  value={providerDialog.data.apiKey}
+                  onChange={(e) => setProviderDialog((d) => ({ ...d, data: { ...d.data, apiKey: e.target.value } }))}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="absolute right-0.5 top-1/2 h-7 w-7 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  onClick={() => setProviderKeyVisible((visible) => !visible)}
+                  aria-label={providerKeyVisible ? t('隐藏 API Key') : t('显示 API Key')}
+                  title={providerKeyVisible ? t('隐藏 API Key') : t('显示 API Key')}
+                >
+                  {providerKeyVisible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </Button>
+              </div>
             </div>
           </div>
           <DialogFooter>

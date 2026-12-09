@@ -856,6 +856,9 @@ function VoiceProviderDialog({
   onSave: () => void;
 }) {
   const { t } = useI18n();
+  // Masked by default; the dialog is remounted per open, so the key is never
+  // left visible for the next provider.
+  const [apiKeyVisible, setApiKeyVisible] = useState(false);
   if (!dialog) return null;
 
   const { capability, data } = dialog;
@@ -951,13 +954,29 @@ function VoiceProviderDialog({
               </div>
               <div>
                 <Label htmlFor="voiceApiKey">{t('API Key')}</Label>
-                <Input
-                  id="voiceApiKey"
-                  type="password"
-                  placeholder={t('可选')}
-                  value={data.apiKey ?? ''}
-                  onChange={(event) => setData({ apiKey: event.target.value })}
-                />
+                <div className="relative">
+                  <Input
+                    id="voiceApiKey"
+                    type={apiKeyVisible ? 'text' : 'password'}
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="pr-9 font-mono"
+                    placeholder={t('可选')}
+                    value={data.apiKey ?? ''}
+                    onChange={(event) => setData({ apiKey: event.target.value })}
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="absolute right-0.5 top-1/2 h-7 w-7 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    onClick={() => setApiKeyVisible((visible) => !visible)}
+                    aria-label={apiKeyVisible ? t('隐藏 API Key') : t('显示 API Key')}
+                    title={apiKeyVisible ? t('隐藏 API Key') : t('显示 API Key')}
+                  >
+                    {apiKeyVisible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </Button>
+                </div>
               </div>
             </>
           )}
