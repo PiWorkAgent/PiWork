@@ -777,10 +777,15 @@ export function ThreeColumnLayout({
           className="absolute inset-y-0 z-10 flex shrink-0 items-center gap-1 px-2"
           data-testid="header-trailing"
           // Keep the cluster clear of the native caption buttons (Windows).
-          // NO_DRAG: the gaps and padding between the toggles are UI, not
-          // title-bar; dragging there was a surprise right next to the
-          // OS buttons.
-          style={{ right: insetRight, ...NO_DRAG }}
+          // Windows keeps the whole strip opted out: its gaps sit right next
+          // to the OS buttons, where a drag is a surprise. Elsewhere (macOS
+          // puts the traffic lights on the left) only the buttons themselves
+          // opt out, through the global rule — so the empty stretch around
+          // them still drags the window, which is where a hand reaches.
+          style={{
+            right: insetRight,
+            ...(chrome.platform === 'win32' ? NO_DRAG : undefined),
+          }}
         >
           {headerTrailing}
           {chrome.customControls && <WindowControls />}
