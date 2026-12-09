@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react';
-import { Loader2, RefreshCw, Trash2, CircleAlert, CircleCheck, Settings2, ChevronDown, Puzzle, Undo2, Search, Info, ExternalLink, PanelRight, PackagePlus } from 'lucide-react';
+import { Loader2, RefreshCw, Trash2, CircleAlert, Settings2, ChevronDown, Puzzle, Undo2, Search, Info, ExternalLink, PanelRight, PackagePlus, MoreHorizontal, Power } from 'lucide-react';
 import type { InstallProgress, LocalPackageInfo, MarketEntry, PluginInfo, PluginSettingInfo } from '@pi/types';
 import { describePermission, comparePluginVersions, MIN_SUPPORTED_API_VERSION, PLUGIN_PROTOCOL_VERSION } from '@pi/types';
 import { pluginReadmeKey, usePluginStore } from '@/stores/plugin-store';
@@ -12,6 +12,9 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { Input } from '@/components/ui/input';
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription,
 } from '@/components/ui/dialog';
@@ -172,28 +175,31 @@ function PluginBrandIcon({ iconUrl, name }: { iconUrl?: string; name: string }) 
     probe.src = iconUrl;
     return () => { probe.onerror = null; };
   }, [iconUrl]);
-  if (iconUrl && !broken) {
-    return (
-      <span
-        role="img"
-        aria-label={name}
-        className="mt-0.5 shrink-0 bg-current text-muted-foreground"
-        style={{
-          width: 32,
-          height: 32,
-          WebkitMaskImage: `url(${iconUrl})`,
-          maskImage: `url(${iconUrl})`,
-          WebkitMaskSize: 'contain',
-          maskSize: 'contain',
-          WebkitMaskRepeat: 'no-repeat',
-          maskRepeat: 'no-repeat',
-          WebkitMaskPosition: 'center',
-          maskPosition: 'center',
-        }}
-      />
-    );
-  }
-  return <Puzzle className="mt-0.5 h-8 w-8 shrink-0 text-muted-foreground/50" />;
+  return (
+    <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border bg-muted/40">
+      {iconUrl && !broken ? (
+        <span
+          role="img"
+          aria-label={name}
+          className="bg-current text-muted-foreground"
+          style={{
+            width: 20,
+            height: 20,
+            WebkitMaskImage: `url(${iconUrl})`,
+            maskImage: `url(${iconUrl})`,
+            WebkitMaskSize: 'contain',
+            maskSize: 'contain',
+            WebkitMaskRepeat: 'no-repeat',
+            maskRepeat: 'no-repeat',
+            WebkitMaskPosition: 'center',
+            maskPosition: 'center',
+          }}
+        />
+      ) : (
+        <Puzzle className="h-5 w-5 text-muted-foreground/50" />
+      )}
+    </span>
+  );
 }
 
 /** ── Installed plugin row ── */
@@ -207,8 +213,6 @@ function InstalledItem({ plugin, onOpenDetails }: { plugin: PluginInfo; onOpenDe
   const installPhases = usePluginStore((s) => s.installPhases);
   const installProgress = usePluginStore((s) => s.installProgress);
   const cancelInstall = usePluginStore((s) => s.cancelInstall);
-  const mutedPlugins = usePluginStore((s) => s.mutedPlugins);
-  const setPluginMuted = usePluginStore((s) => s.setPluginMuted);
   const marketErrors = usePluginStore((s) => s.marketErrors);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [keepData, setKeepData] = useState(true);
@@ -239,17 +243,26 @@ function InstalledItem({ plugin, onOpenDetails }: { plugin: PluginInfo; onOpenDe
     SOURCE_LABEL[source] ? t(SOURCE_LABEL[source]) : source;
   const stateLabel = (state: string) => (STATE_LABEL[state] ? t(STATE_LABEL[state]) : state);
 
-  const stateBadge = () => {
-    if (plugin.state === 'disabled') return <Badge variant="secondary">{t('已禁用')}</Badge>;
-    if (plugin.state === 'incompatible' || plugin.state === 'error')
-      return <Badge variant="destructive">{stateLabel(plugin.state)}</Badge>;
-    if (plugin.state === 'active')
-      return <Badge variant="outline" className="gap-1 text-emerald-600"><CircleCheck className="h-3 w-3" />{t('运行中')}</Badge>;
-    return <Badge variant="outline">{stateLabel(plugin.state)}</Badge>;
-  };
+  // One status treatment instead of four badge variants: a dot and a short
+  // label, red only when something is actually wrong.
+  const status = (() => {
+    if (plugin.state === 'active') {
+      return { label: stateLabel(plugin.state), dot: 'bg-emerald-500', tone: 'text-muted-foreground' };
+    }
+    if (plugin.state === 'error' || plugin.state === 'crashed' || plugin.state === 'incompatible') {
+      return { label: stateLabel(plugin.state), dot: 'bg-destructive', tone: 'text-destructive' };
+    }
+    if (plugin.state === 'disabled') {
+      return { label: stateLabel(plugin.state), dot: 'bg-muted-foreground/40', tone: 'text-muted-foreground' };
+    }
+    return { label: stateLabel(plugin.state), dot: 'bg-amber-500', tone: 'text-muted-foreground' };
+  })();
 
   return (
-    <div data-installed-plugin={plugin.id} className="flex flex-col gap-2 rounded-lg border p-3">
+    <div
+      data-installed-plugin={plugin.id}
+      className="rounded-lg border border-border/70 px-3 py-2.5 transition-colors hover:bg-accent/30"
+    >
       <div className="flex items-start gap-3">
       <PluginBrandIcon iconUrl={plugin.iconUrl} name={plugin.name} />
       <div className="min-w-0 flex-1">
@@ -266,28 +279,22 @@ function InstalledItem({ plugin, onOpenDetails }: { plugin: PluginInfo; onOpenDe
             }
           }}
           data-plugin-details={plugin.id}
-          className="-mx-1 w-full cursor-pointer rounded-md px-1 py-0.5 text-left transition-colors hover:bg-accent/40 focus:outline-hidden focus:ring-1 focus:ring-ring"
+          className="cursor-pointer rounded-sm text-left focus:outline-hidden focus:ring-1 focus:ring-ring"
         >
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-medium">{plugin.name}</span>
-            <span className="text-xs text-muted-foreground">v{plugin.version}</span>
-            <Badge variant="secondary">{sourceLabel(plugin.source)}</Badge>
-            {stateBadge()}
-            {updatable && marketEntry ? (
-              <Badge variant="secondary">
-                {t('可更新({from} → {to})', {
-                  from: plugin.version,
-                  to: marketEntry.version,
-                })}
-              </Badge>
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-[13px] font-medium leading-5">{plugin.name}</span>
+            <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">v{plugin.version}</span>
+            <span className={cn('inline-flex shrink-0 items-center gap-1.5 text-[11px]', status.tone)}>
+              <span className={cn('h-1.5 w-1.5 rounded-full', status.dot)} />
+              {status.label}
+            </span>
+            {plugin.source === 'dev' ? (
+              <span className="shrink-0 text-[11px] text-muted-foreground/70">{t('开发')}</span>
             ) : null}
           </div>
-          <div className="mt-1 text-xs text-muted-foreground">
+          <p className="mt-0.5 truncate text-xs leading-5 text-muted-foreground">
             {plugin.description || t('暂无描述')}
-          </div>
-          <span className="mt-1 inline-flex items-center gap-1 text-[0.6875rem] text-muted-foreground">
-            <Info className="h-3 w-3" />{t('详情')}
-          </span>
+          </p>
         </div>
         {plugin.shadowed?.length ? (
           // Discovery loads one copy per id and drops the rest without a word.
@@ -333,117 +340,86 @@ function InstalledItem({ plugin, onOpenDetails }: { plugin: PluginInfo; onOpenDe
             <CircleAlert className="h-3 w-3" />{marketErrors[plugin.id]}
           </div>
         ) : null}
-        {plugin.permissions.length > 0 ? (
-          <div className="mt-1.5 flex flex-wrap gap-1">
-            {plugin.permissions.map((p) => (
-              <Badge key={p} variant="outline" className="text-[0.625rem] font-normal">{p}</Badge>
-            ))}
-          </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        {/* Update goes through the market row's InstallButton so the
+            permission-consent dialog applies to updates too — a new version
+            may declare new permissions. */}
+        {updatable && marketEntry ? (
+          <InstallButton
+            entry={marketEntry}
+            phase={installPhases[plugin.id]}
+            progress={installProgress[plugin.id]}
+            installed
+            updatable
+            onInstall={() => installPlugin(plugin.id)}
+            onCancel={() => void cancelInstall(plugin.id)}
+          />
         ) : null}
-
-        {plugin.permissions.includes('messages') ? (
-          <div
-            className="mt-2 flex items-center justify-between gap-3 rounded-md border border-dashed px-2 py-1.5"
-            data-plugin-messages-mute={plugin.id}
+        {canOpenPlugin(plugin) ? (
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 px-2.5 text-xs"
+            onClick={() => openPluginPanel(plugin)}
+            data-plugin-open={plugin.id}
           >
-            <div className="text-xs text-muted-foreground">{t('在会话里显示插件消息')}</div>
-            <Switch
-              checked={!mutedPlugins.includes(plugin.id)}
-              onCheckedChange={(checked) => void setPluginMuted(plugin.id, !checked)}
-              aria-label={t('在会话里显示插件消息')}
-              data-plugin-messages-mute-switch={plugin.id}
-            />
-          </div>
+            <PanelRight className="mr-1 h-3 w-3" />{t('打开')}
+          </Button>
         ) : null}
-
-        {/*
-          The way out of a plugin that will not run.
-
-          `重装` re-fetches from the market — right for a corrupted copy, useless
-          when the published version itself is what broke. That case needs
-          `回到上一版`, which only exists after an upgrade; the label names the
-          version so it is clear what the button would do.
-        */}
-        {manageable && (broken || plugin.previousVersion || updatable) ? (
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            {/* Update goes through the market row's InstallButton so the
-                permission-consent dialog applies to updates too — a new
-                version may declare new permissions. */}
-            {updatable && marketEntry ? (
-              <InstallButton
-                entry={marketEntry}
-                phase={installPhases[plugin.id]}
-                progress={installProgress[plugin.id]}
-                installed
-                updatable
-                onInstall={() => installPlugin(plugin.id)}
-                onCancel={() => void cancelInstall(plugin.id)}
-              />
-            ) : null}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon" className="h-7 w-7" aria-label={t('更多操作')}>
+              <MoreHorizontal className="h-4 w-4 text-muted-foreground" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-44">
+            <DropdownMenuItem onClick={onOpenDetails}>
+              <Info className="mr-2 h-3.5 w-3.5" />{t('详情')}
+            </DropdownMenuItem>
             {broken && inMarket ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-7 text-xs"
+              <DropdownMenuItem
                 disabled={busy}
                 onClick={() => {
                   setBusy(true);
                   void installPlugin(plugin.id).finally(() => setBusy(false));
                 }}
               >
-                <RefreshCw className="mr-1 h-3 w-3" />{t('重装')}
-              </Button>
+                <RefreshCw className="mr-2 h-3.5 w-3.5" />{t('重装')}
+              </DropdownMenuItem>
             ) : null}
             {plugin.previousVersion ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-7 text-xs"
+              <DropdownMenuItem
                 disabled={busy}
                 onClick={() => {
                   setBusy(true);
                   void rollbackPlugin(plugin.id).finally(() => setBusy(false));
                 }}
               >
-                <Undo2 className="mr-1 h-3 w-3" />
+                <Undo2 className="mr-2 h-3.5 w-3.5" />
                 {t('回到 v{version}', { version: plugin.previousVersion })}
-              </Button>
+              </DropdownMenuItem>
             ) : null}
-          </div>
-        ) : null}
-        {plugin.settings?.length ? <PluginSettingsSection pluginId={plugin.id} settings={plugin.settings} /> : null}
+            <DropdownMenuItem
+              disabled={busy || plugin.state === 'incompatible'}
+              onClick={() => {
+                setBusy(true);
+                setPluginEnabled(plugin.id, plugin.state === 'disabled').finally(() => setBusy(false));
+              }}
+            >
+              <Power className="mr-2 h-3.5 w-3.5" />
+              {plugin.state === 'disabled' ? t('启用') : t('停用')}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              className="text-destructive focus:text-destructive"
+              onClick={() => setConfirmOpen(true)}
+            >
+              <Trash2 className="mr-2 h-3.5 w-3.5" />{t('卸载')}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
-      <div className="flex shrink-0 items-center gap-2">
-        <Switch
-          checked={plugin.state !== 'disabled'}
-          disabled={plugin.state === 'incompatible' || busy}
-          onCheckedChange={(checked) => {
-            setBusy(true);
-            setPluginEnabled(plugin.id, checked).finally(() => setBusy(false));
-          }}
-          aria-label={t('启用/禁用 {name}', { name: plugin.name })}
-        />
-        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setConfirmOpen(true)} aria-label={t('卸载 {name}', { name: plugin.name })}>
-          <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
-        </Button>
       </div>
-      </div>
-
-      {/* Primary action: bottom-right, where the card ends — the same corner
-          the built-in settings dialogs put their confirming button. */}
-      {canOpenPlugin(plugin) ? (
-        <div className="flex justify-end">
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 text-xs"
-            onClick={() => openPluginPanel(plugin)}
-            data-plugin-open={plugin.id}
-          >
-            <PanelRight className="mr-1 h-3 w-3" />{t('打开')}
-          </Button>
-        </div>
-      ) : null}
 
       {/* Uninstall dialog — two variants.
         * user copy: confirm, with data retention opt-out.
@@ -486,7 +462,7 @@ function InstalledItem({ plugin, onOpenDetails }: { plugin: PluginInfo; onOpenDe
               <DialogHeader>
                 <DialogTitle>{t('「{name}」是开发副本', { name: plugin.name })}</DialogTitle>
                 <DialogDescription>
-                  {t('它直接运行自插件源码目录(checkout),不是安装副本,因此没有"卸载"可言。要移除:把 PI_DEV_PLUGINS 指向别的 checkout;只想停用的话,用左侧的开关就够了。')}
+                  {t('它直接运行自插件源码目录(checkout),不是安装副本,因此没有"卸载"可言。要移除:把 PI_DEV_PLUGINS 指向别的 checkout;只想停用的话,用这一行右侧菜单里的「停用」就够了。')}
                 </DialogDescription>
               </DialogHeader>
               <DialogFooter>
@@ -543,7 +519,16 @@ function CatalogItem({ entry, onOpenDetails }: { entry: MarketEntry; onOpenDetai
           });
 
   return (
-    <div data-catalog-plugin={entry.id} className="flex items-start gap-3 rounded-lg border p-3">
+    <div
+      data-catalog-plugin={entry.id}
+      className="rounded-lg border border-border/70 px-3 py-2.5 transition-colors hover:bg-accent/30"
+    >
+      <div className="flex items-start gap-3">
+      {/* The catalog has no icon URL; an initial keeps the row rhythm without
+          repeating the same fallback glyph down the whole list. */}
+      <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border bg-muted/40 text-xs font-medium text-muted-foreground">
+        {entry.name.trim().slice(0, 1) || <Puzzle className="h-5 w-5 text-muted-foreground/50" />}
+      </span>
       <div className="min-w-0 flex-1">
         {/* Badges are divs: role=button region, not a <button>. */}
         <div
@@ -557,31 +542,25 @@ function CatalogItem({ entry, onOpenDetails }: { entry: MarketEntry; onOpenDetai
             }
           }}
           data-plugin-details={entry.id}
-          className="-mx-1 w-full cursor-pointer rounded-md px-1 py-0.5 text-left transition-colors hover:bg-accent/40 focus:outline-hidden focus:ring-1 focus:ring-ring"
+          className="cursor-pointer rounded-sm text-left focus:outline-hidden focus:ring-1 focus:ring-ring"
         >
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-medium">{entry.name}</span>
-            <span className="text-xs text-muted-foreground">v{entry.version}</span>
-            {outOfRange ? <Badge variant="destructive">{rangeNote}</Badge> : null}
-            {entry.size ? <span className="text-[0.625rem] text-muted-foreground">{formatSize(entry.size)}</span> : null}
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-[13px] font-medium leading-5">{entry.name}</span>
+            <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">v{entry.version}</span>
+            {outOfRange ? <Badge variant="destructive" className="shrink-0 text-[10px]">{rangeNote}</Badge> : null}
           </div>
-          <div className="mt-1 text-xs text-muted-foreground">
+          <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-muted-foreground">
             {entry.description || t('暂无描述')}
+          </p>
+          <div className="mt-1 flex items-center gap-1.5 text-[11px] text-muted-foreground/80">
+            {entry.apiVersion !== undefined ? <span>{t('协议 {version}', { version: entry.apiVersion })}</span> : null}
+            {entry.apiVersion !== undefined && entry.size ? <span>·</span> : null}
+            {entry.size ? <span>{formatSize(entry.size)}</span> : null}
           </div>
-          <span className="mt-1 inline-flex items-center gap-1 text-[0.6875rem] text-muted-foreground">
-            <Info className="h-3 w-3" />{t('详情')}
-          </span>
         </div>
-        {entry.permissions?.length ? (
-          <div className="mt-1.5 flex flex-wrap gap-1">
-            {entry.permissions.map((p) => (
-              <Badge key={p} variant="outline" className="text-[0.625rem] font-normal">{p}</Badge>
-            ))}
-          </div>
-        ) : null}
         {error ? (
           <div className="mt-1 flex items-center gap-1 text-xs text-destructive">
-            <CircleAlert className="h-3 w-3" />{error}
+            <CircleAlert className="h-3 w-3 shrink-0" />{error}
           </div>
         ) : null}
       </div>
@@ -596,6 +575,7 @@ function CatalogItem({ entry, onOpenDetails }: { entry: MarketEntry; onOpenDetai
           onCancel={() => void cancelInstall(entry.id)}
         />
       )}
+      </div>
     </div>
   );
 }
@@ -1017,35 +997,36 @@ export function PluginCenter() {
         </div>
       ) : null}
 
-      <div className="relative mb-2">
-        <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-        <Input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={t('搜索插件…')}
-          className="h-8 pl-7 text-xs"
-          aria-label={t('搜索插件')}
-          data-market-search
-        />
+      <div className="mb-3 flex items-center gap-1.5">
+        <div className="relative min-w-0 flex-1">
+          <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t('搜索插件…')}
+            className="h-8 pl-7 text-xs"
+            aria-label={t('搜索插件')}
+            data-market-search
+          />
+        </div>
+        {/* Local import: a plugin repo's release zip is the same artifact the
+            market installs, so a file the user already has needs no market.
+            The whole panel is the drop target, so this stays a plain button. */}
+        <Button
+          variant="outline"
+          size="sm"
+          className={cn(
+            'h-8 shrink-0 gap-1.5 px-2.5 text-xs',
+            dropActive && 'border-primary bg-primary/10 text-primary',
+          )}
+          onClick={() => void pickPackage()}
+          data-plugin-import
+          title={t('也可以把插件 .zip 直接拖进来')}
+        >
+          <PackagePlus className="h-3.5 w-3.5" />
+          {t('本地安装')}
+        </Button>
       </div>
-
-      {/* Local import: a plugin repo's release zip is the same artifact the
-          market installs, so a file the user already has needs no market. */}
-      <button
-        type="button"
-        onClick={() => void pickPackage()}
-        data-plugin-import
-        title={t('也可以把插件 .zip 直接拖进来')}
-        className={cn(
-          'mb-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed py-2 text-xs transition-colors',
-          dropActive
-            ? 'border-primary bg-primary/10 text-primary'
-            : 'text-muted-foreground hover:bg-accent/40 hover:text-foreground',
-        )}
-      >
-        <PackagePlus className="h-3.5 w-3.5" />
-        {t('从本地 .zip 安装插件(也可拖入)')}
-      </button>
 
       {importErrors.length > 0 ? (
         <div className="mb-2 rounded-lg border border-destructive/40 p-2" data-plugin-import-errors>
@@ -1070,7 +1051,7 @@ export function PluginCenter() {
           <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             {t('已安装({count})', { count: visibleInstalled.length })}
           </h3>
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-1.5">
             {visibleInstalled.map((plugin) => (
               <InstalledItem
                 key={plugin.id}
@@ -1099,7 +1080,7 @@ export function PluginCenter() {
             {t('市场加载中…')}
           </div>
         ) : (
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-1.5">
             {visibleMarket.map((entry) => (
               <CatalogItem
                 key={entry.id}
@@ -1168,6 +1149,9 @@ function PluginDetailsDialog({
   const description = plugin?.description ?? entry?.description ?? '';
   const permissions = plugin?.permissions ?? entry?.permissions ?? [];
   const panel = plugin ? defaultPanelOf(plugin) : undefined;
+  const mutedPlugins = usePluginStore((s) => s.mutedPlugins);
+  const setPluginMuted = usePluginStore((s) => s.setPluginMuted);
+  const setPluginEnabled = usePluginStore((s) => s.setPluginEnabled);
   const sourceText = (source: string) => {
     const key = SOURCE_LABEL[source];
     return key ? t(key) : source;
@@ -1240,6 +1224,37 @@ function PluginDetailsDialog({
           ) : null}
 
           {plugin?.error ? <div className="text-xs text-destructive">{plugin.error}</div> : null}
+
+          {/* Runtime switches that used to sit in the list row: they describe
+              the plugin's behaviour, so they belong with its details. */}
+          {plugin ? (
+            <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
+              <div className="text-xs">{t('启用插件')}</div>
+              <Switch
+                checked={plugin.state !== 'disabled'}
+                disabled={plugin.state === 'incompatible'}
+                onCheckedChange={(checked) => void setPluginEnabled(plugin.id, checked)}
+                aria-label={t('启用/禁用 {name}', { name: plugin.name })}
+              />
+            </div>
+          ) : null}
+          {plugin && plugin.permissions.includes('messages') ? (
+            <div
+              className="flex items-center justify-between gap-3 rounded-md border px-3 py-2"
+              data-plugin-messages-mute={plugin.id}
+            >
+              <div className="text-xs">{t('在会话里显示插件消息')}</div>
+              <Switch
+                checked={!mutedPlugins.includes(plugin.id)}
+                onCheckedChange={(checked) => void setPluginMuted(plugin.id, !checked)}
+                aria-label={t('在会话里显示插件消息')}
+                data-plugin-messages-mute-switch={plugin.id}
+              />
+            </div>
+          ) : null}
+          {plugin?.settings?.length ? (
+            <PluginSettingsSection pluginId={plugin.id} settings={plugin.settings} />
+          ) : null}
 
           <section>
             <h4 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">

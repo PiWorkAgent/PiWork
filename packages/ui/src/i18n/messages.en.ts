@@ -344,8 +344,8 @@ export const EN_MESSAGES = {
     'This deletes the plugin’s code directory. Plugin data is kept by default and restored on reinstall.',
   '保留插件数据(plugins-data/{id})': 'Keep plugin data (plugins-data/{id})',
   '「{name}」是开发副本': '“{name}” is a dev copy',
-  '它直接运行自插件源码目录(checkout),不是安装副本,因此没有"卸载"可言。要移除:把 PI_DEV_PLUGINS 指向别的 checkout;只想停用的话,用左侧的开关就够了。':
-    'It runs straight from the plugin source checkout, not from an installed copy, so there is nothing to uninstall. To remove it, point PI_DEV_PLUGINS at another checkout; to merely stop it, the switch on the left is enough.',
+  '它直接运行自插件源码目录(checkout),不是安装副本,因此没有"卸载"可言。要移除:把 PI_DEV_PLUGINS 指向别的 checkout;只想停用的话,用这一行右侧菜单里的「停用」就够了。':
+    'It runs straight from the plugin source checkout, not from an installed copy, so there is nothing to uninstall. To remove it, point PI_DEV_PLUGINS at another checkout; to merely stop it, use “Disable” in this row’s menu.',
   '当前加载的是仓库开发副本，插件中心不能替换或卸载它。测试客户的安装/更新路径请用':
     'This is the repository dev copy, so the plugin centre cannot replace or uninstall it. To test the customer install/update path, use',
   '安装「{name}」': 'Install “{name}”',
@@ -370,6 +370,11 @@ export const EN_MESSAGES = {
   '市场: {url}': 'Market: {url}',
   详情: 'Details',
   打开: 'Open',
+  更多操作: 'More actions',
+  本地安装: 'Install from file',
+  启用: 'Enable',
+  停用: 'Disable',
+  启用插件: 'Enabled',
   暂无描述: 'No description',
   市场: 'Market',
   权限: 'Permissions',
