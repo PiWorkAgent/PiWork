@@ -16,6 +16,19 @@ export interface MarketEntry {
   /** Zip download URL (http(s):// or absolute file path for local dev). */
   url: string;
   /**
+   * Documentation URLs, declared by the index instead of derived from `url`.
+   *
+   * Absolute, or relative to the index they came from (the same rule as `url`).
+   * The plugin center fetches these before falling back to deriving the
+   * GitHub location from `url` — the derived path only exists for GitHub
+   * releases, and it reaches a different host (`raw.githubusercontent.com`)
+   * than the index and the zip do.
+   *
+   * A missing language falls back to the other one. The publisher emits these
+   * for the version being offered, so the document describes that version.
+   */
+  readme?: { zh?: string; en?: string };
+  /**
    * Hex sha256 of the zip. Required: installation aborts on mismatch, and an
    * index without it would install unverified bytes while looking like it had
    * checked them.

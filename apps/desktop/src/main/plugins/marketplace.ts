@@ -85,6 +85,29 @@ export function resolveEntryUrl(indexUrl: string, url: string): string {
 }
 
 /**
+ * Resolve an entry's declared README URLs against the index they came from.
+ *
+ * Non-string or empty values are dropped rather than passed on: a malformed
+ * entry must degrade to the derived GitHub location, not to a fetch of
+ * `undefined`. No usable value at all means the field is absent, which is how
+ * older and third-party indexes look.
+ */
+function resolveReadmeUrls(
+  readme: MarketEntry['readme'],
+  indexUrl: string,
+): MarketEntry['readme'] {
+  if (!readme || typeof readme !== 'object') return undefined;
+  const resolved: { zh?: string; en?: string } = {};
+  for (const language of ['zh', 'en'] as const) {
+    const value = readme[language];
+    if (typeof value === 'string' && value.trim()) {
+      resolved[language] = resolveEntryUrl(indexUrl, value.trim());
+    }
+  }
+  return Object.keys(resolved).length > 0 ? resolved : undefined;
+}
+
+/**
  * Permissions the package declares that the catalog entry did not.
  *
  * The consent dialog is built from `MarketEntry.permissions` (the catalog),
@@ -269,6 +292,7 @@ export class PluginMarketplace {
       plugins: index.plugins.map((entry) => ({
         ...entry,
         url: resolveEntryUrl(url, entry.url),
+        readme: resolveReadmeUrls(entry.readme, url),
       })),
     };
   }

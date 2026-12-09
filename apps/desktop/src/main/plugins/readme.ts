@@ -5,9 +5,11 @@
  *
  * - an installed plugin reads README.md / README.en.md / PLUGIN.md from its
  *   own root — fresh for dev checkouts and available offline;
- * - a market entry that is not installed reads the same file from the
- *   `owner/repo/tag` its release URL already points at. The tag is the
- *   version being offered, so the document always describes that version.
+ * - a market entry that is not installed reads the URLs its index declares
+ *   (`readme`, which works for any host), or — when the index does not
+ *   declare them — the same file names at the `owner/repo/tag` its release
+ *   URL points at. The tag is the version being offered, so the document
+ *   always describes that version.
  *
  * The renderer cannot do either: its CSP allows `connect-src 'self'` and it
  * has no filesystem access, so both paths live in main behind one IPC reply.
@@ -83,7 +85,13 @@ export function readLocalReadme(
 }
 
 /**
- * Read a market entry's documentation from its GitHub release tag.
+ * Read a market entry's documentation.
+ *
+ * Sources, in order: the URLs the index declares (`readme`), then — for a
+ * GitHub release — the same file names at the tag its zip URL points at.
+ * Declared first because the derivation only works for GitHub-hosted
+ * markets, and because it reaches a host the index fetch did not already
+ * depend on.
  *
  * Successes are cached in memory and on disk keyed by `id@version:lang`; the
  * content is version-pinned, so a cache hit never describes a different
@@ -118,26 +126,103 @@ export async function readMarketReadme(
 const memoryCache = new Map<string, PluginReadmeResult>();
 const inflight = new Map<string, Promise<PluginReadmeResult>>();
 
+/** One URL the details view can fetch, in the order it will be tried. */
+export interface ReadmeCandidate {
+  url: string;
+  /** File the content belongs to, when the name is known (README.md, …). */
+  file?: string;
+  /** Human-facing link for "open on GitHub", when one can be derived. */
+  link?: string;
+}
+
+/**
+ * Ordered documentation sources for a market entry.
+ *
+ * The declared URL wins: the index said where its documentation lives, which
+ * is the only source a market that is not hosted on GitHub has. The
+ * derivation follows — a declared URL that 404s must not hide one that would
+ * work — and an identical URL is not tried twice.
+ */
+export function readmeCandidates(
+  entry: MarketEntry,
+  language: ReadmeLanguage,
+): ReadmeCandidate[] {
+  const candidates: ReadmeCandidate[] = [];
+  const seen = new Set<string>();
+
+  const declared = declaredReadme(entry, language);
+  if (declared) {
+    candidates.push({
+      url: declared,
+      file: fileNameOf(declared),
+      link: githubBlobFromRaw(declared) ?? declared,
+    });
+    seen.add(declared);
+  }
+
+  const gh = parseGithubReleaseUrl(entry.url);
+  if (gh) {
+    for (const file of CANDIDATES[language]) {
+      const url = `https://raw.githubusercontent.com/${gh.owner}/${gh.repo}/${encodeURIComponent(gh.tag)}/${file}`;
+      if (seen.has(url)) continue;
+      candidates.push({ url, file, link: githubBlobUrl(gh, file) });
+    }
+  }
+  return candidates;
+}
+
+/** The declared URL for `language`, falling back to the other language. */
+function declaredReadme(entry: MarketEntry, language: ReadmeLanguage): string | null {
+  const readme = entry.readme;
+  if (!readme || typeof readme !== 'object') return null;
+  for (const key of [language, language === 'zh' ? 'en' : 'zh'] as const) {
+    const value = readme[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return null;
+}
+
+/** Last path segment of a URL, decoded — `README.en.md` from a raw link. */
+function fileNameOf(url: string): string | undefined {
+  try {
+    const name = decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() ?? '');
+    return name || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `raw.githubusercontent.com/o/r/tag/file` → the browsable blob page. */
+function githubBlobFromRaw(url: string): string | null {
+  const match = /^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/.exec(url);
+  if (!match) return null;
+  return `https://github.com/${match[1]}/${match[2]}/blob/${match[3]}/${match[4]}`;
+}
+
 async function fetchMarketReadme(
   entry: MarketEntry,
   language: ReadmeLanguage,
 ): Promise<PluginReadmeResult> {
-  const gh = parseGithubReleaseUrl(entry.url);
-  if (!gh) {
+  const candidates = readmeCandidates(entry, language);
+  if (candidates.length === 0) {
     return { ok: false, error: 'this market source is not hosted on GitHub' };
   }
   let lastError = 'documentation not found';
-  for (const file of CANDIDATES[language]) {
-    const url = `https://raw.githubusercontent.com/${gh.owner}/${gh.repo}/${encodeURIComponent(gh.tag)}/${file}`;
+  for (const candidate of candidates) {
     try {
-      const markdown = await fetchText(url);
+      const markdown = await fetchText(candidate.url);
       if (!markdown.trim()) continue;
-      return { ok: true, markdown, file, url: githubBlobUrl(gh, file) };
+      return {
+        ok: true,
+        markdown,
+        file: candidate.file,
+        url: candidate.link ?? candidate.url,
+      };
     } catch (err) {
       lastError = errorText(err);
     }
   }
-  return { ok: false, error: lastError, url: githubBlobUrl(gh, CANDIDATES[language][0]) };
+  return { ok: false, error: lastError, url: candidates[0].link ?? candidates[0].url };
 }
 
 async function fetchText(url: string): Promise<string> {
