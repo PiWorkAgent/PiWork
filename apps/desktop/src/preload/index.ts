@@ -41,6 +41,9 @@ export interface ElectronAPI {
     maximize: () => Promise<void>;
     close: () => Promise<void>;
     isMaximized: () => Promise<boolean>;
+    /** Title-bar drag fallback (macOS 26): the window's screen position, in DIPs. */
+    getPosition: () => Promise<{ x: number; y: number } | null>;
+    setPosition: (x: number, y: number) => Promise<boolean>;
     /** Open a new window on this window's workspace, with a fresh session. */
     newWindow: () => Promise<{ ok: boolean; windowId?: number }>;
     /** Open a workspace: focuses the window already showing it unless `forceNew`. */
@@ -228,6 +231,10 @@ const electronAPI: ElectronAPI = {
     maximize: () => ipcRenderer.invoke('pi:window:maximize'),
     close: () => ipcRenderer.invoke('pi:window:close'),
     isMaximized: () => ipcRenderer.invoke('pi:window:isMaximized'),
+    // Title-bar drag fallback: screen position in DIPs, for moving the window
+    // when the native app-region gesture does not start (macOS 26).
+    getPosition: () => ipcRenderer.invoke('pi:window:get-position'),
+    setPosition: (x: number, y: number) => ipcRenderer.invoke('pi:window:set-position', { x, y }),
     newWindow: () => ipcRenderer.invoke('pi:window:new'),
     openWorkspace: (workspaceId: string, options?: { forceNew?: boolean }) =>
       ipcRenderer.invoke('pi:window:open-workspace', {

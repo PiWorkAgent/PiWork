@@ -13,6 +13,19 @@ import {
   rowOrder,
 } from '@/lib/layout-arrangement';
 import { getHostChrome, DRAG, NO_DRAG, WindowControls } from './title-bar';
+import { electronApi } from '@/lib/electron-ipc';
+
+/** One in-progress header-band drag (see the fallback in ThreeColumnLayout). */
+interface BandDrag {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  originX: number;
+  originY: number;
+  dx: number;
+  dy: number;
+  ready: boolean;
+}
 
 interface ThreeColumnLayoutProps {
   leftSidebar: ReactNode;
@@ -279,6 +292,84 @@ export function ThreeColumnLayout({
 
   const insetLeft = fullscreen ? 0 : chrome.insetLeft / zoom;
   const insetRight = fullscreen ? 0 : chrome.insetRight / zoom;
+
+  /**
+   * Fallback for a native drag that never starts.
+   *
+   * macOS 26 sometimes ignores `-webkit-app-region: drag` even where the
+   * region is registered — the debug overlay paints the band, yet the press
+   * still reaches the page. A working drag region swallows the pointerdown,
+   * so seeing it here means the native gesture did not start: move the window
+   * ourselves through the host. Screen coordinates are already the DIPs
+   * `setPosition` takes. Interactive children opt out through the same
+   * selector the stylesheet uses, so buttons and tabs are never dragged.
+   */
+  const bandDrag = useRef<BandDrag | null>(null);
+
+  const onBandPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggable || event.button !== 0 || bandDrag.current) return;
+    const target = event.target;
+    if (
+      target instanceof Element &&
+      target.closest(
+        'button, a, input, textarea, select, [role="button"], [role="tab"], [role="tablist"], [role="separator"], [contenteditable="true"], [tabindex]:not([tabindex="-1"])',
+      )
+    ) {
+      return;
+    }
+    const api = electronApi();
+    if (!api) return;
+
+    const session: BandDrag = {
+      pointerId: event.pointerId,
+      startX: event.screenX,
+      startY: event.screenY,
+      originX: 0,
+      originY: 0,
+      dx: 0,
+      dy: 0,
+      ready: false,
+    };
+    bandDrag.current = session;
+    let frame = 0;
+
+    const apply = () => {
+      frame = 0;
+      if (!bandDrag.current || !session.ready) return;
+      void api.invoke('pi:window:set-position', {
+        x: session.originX + session.dx,
+        y: session.originY + session.dy,
+      });
+    };
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerId !== session.pointerId || !bandDrag.current) return;
+      session.dx = e.screenX - session.startX;
+      session.dy = e.screenY - session.startY;
+      if (!session.ready || frame) return;
+      frame = requestAnimationFrame(apply);
+    };
+    const onEnd = (e: PointerEvent) => {
+      if (e.pointerId !== session.pointerId) return;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      if (frame) cancelAnimationFrame(frame);
+      bandDrag.current = null;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+
+    void api.invoke('pi:window:get-position').then((position) => {
+      const point = position as { x?: number; y?: number } | null;
+      if (!point || typeof point.x !== 'number' || typeof point.y !== 'number') return;
+      session.originX = point.x;
+      session.originY = point.y;
+      session.ready = true;
+      // The pointer may already have moved while the position round-tripped.
+      if (session.dx !== 0 || session.dy !== 0) apply();
+    });
+  };
 
   // The panel in front of the chat. With the sidebar closed that is the two
   // visible columns trading places; with it open the chat moves out to the far
@@ -661,6 +752,7 @@ export function ThreeColumnLayout({
         // descendants opt out, everything else in here drags the window.
         data-drag-region=""
         style={draggable ? DRAG : undefined}
+        onPointerDown={draggable ? onBandPointerDown : undefined}
       >
         {sidebarOpen && (
           <>

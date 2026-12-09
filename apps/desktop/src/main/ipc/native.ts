@@ -35,6 +35,27 @@ export function registerNativeIpcHandlers(windows: WindowRegistry): void {
     senderWindow(windows, event)?.minimize();
   });
 
+  // Window placement for the title bar's drag fallback. macOS 26 sometimes
+  // fails to start the native `-webkit-app-region` drag even where the region
+  // is registered; the renderer then moves the window itself. A maximized or
+  // fullscreen window stays put — unzooming is not a drag.
+  ipcMain.handle('pi:window:get-position', (event) => {
+    const win = senderWindow(windows, event);
+    if (!win || win.isDestroyed()) return null;
+    const [x, y] = win.getPosition();
+    return { x, y };
+  });
+
+  ipcMain.handle('pi:window:set-position', (event, payload: { x?: number; y?: number }) => {
+    const win = senderWindow(windows, event);
+    if (!win || win.isDestroyed() || win.isMaximized() || win.isFullScreen()) return false;
+    const x = Number(payload?.x);
+    const y = Number(payload?.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    win.setPosition(Math.round(x), Math.round(y));
+    return true;
+  });
+
   // ── Native context menus ──
   // The renderer's popup menus must float ABOVE the plugin panels' native
   // WebContentsViews — those views sit over all window DOM, so a DOM dropdown
