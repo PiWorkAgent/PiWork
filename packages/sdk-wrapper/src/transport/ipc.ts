@@ -71,8 +71,12 @@ export class IPCTransport implements Transport {
           return;
         }
         if (data?.type === 'error') {
-          cleanup();
-          if (!settled) { settled = true; reject(new Error(data.error || 'Stream error')); }
+          // A failed request attempt, not necessarily the end of the run: the
+          // SDK auto-retries with backoff and may still produce an answer.
+          // Forward it (the error card shows "正在重试…") and keep listening.
+          // The stream ends on `done`, or when the invoke rejects once the
+          // run has settled and cannot be retried any further.
+          try { onEvent(data); } catch { /* ignore handler errors */ }
           return;
         }
         try { onEvent(data); } catch { /* ignore handler errors */ }
@@ -117,7 +121,12 @@ export class IPCTransport implements Transport {
           return;
         }
         onAbort = () => {
-          ipc.invoke('pi:sdk:stream:abort', { streamId }).catch(() => {});
+          // stopGeneration takes a session id, not the random stream id; send
+          // both so main can target the right conversation.
+          ipc.invoke('pi:sdk:stream:abort', {
+            streamId,
+            sessionId: (params as { sessionId?: unknown } | undefined)?.sessionId,
+          }).catch(() => {});
           cleanup();
           if (!settled) {
             settled = true;

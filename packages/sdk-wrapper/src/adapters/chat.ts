@@ -1633,6 +1633,17 @@ export function createRealChatService(
       const runId = randomUUID();
       let settledAborted = false;
       let runError = false;
+      /**
+       * The last attempt's error, if the newest assistant message failed.
+       *
+       * The SDK records a failed attempt as an assistant message with
+       * stopReason "error" and then retries inside the same run. That per-
+       * attempt message is feedback for the card ("正在重试…"), not the end of
+       * the stream: `done` / the invoke rejection carry the final outcome.
+       * Cleared by a later successful message; if it is still set once the
+       * run has settled, the run really ended in failure.
+       */
+      let attemptError: string | null = null;
 
       // Guard to prevent writing to a closed SSE stream
       let streamActive = true;
@@ -1904,10 +1915,15 @@ export function createRealChatService(
             // without this the UI shows an empty response with no feedback.
             const endMsg = event.message;
             if (endMsg?.stopReason === 'error') {
-              safeChunk({
-                type: 'error',
-                error: endMsg.errorMessage || `Model request failed (${endMsg.provider ?? ''} ${endMsg.model ?? ''}). Check the provider baseUrl / API key in Settings.`,
-              });
+              const errorMessage =
+                endMsg.errorMessage ||
+                `Model request failed (${endMsg.provider ?? ''} ${endMsg.model ?? ''}). Check the provider baseUrl / API key in Settings.`;
+              attemptError = errorMessage;
+              safeChunk({ type: 'error', error: errorMessage });
+            } else if (endMsg?.role === 'assistant') {
+              // A retry (or a later turn in the same run) produced a real
+              // assistant message; the run is no longer sitting on a failure.
+              attemptError = null;
             }
             // Forward usage data from the completed message
             const msgUsage = endMsg?.usage;
@@ -1939,8 +1955,15 @@ export function createRealChatService(
             break;
           }
           case 'agent_end': {
-            // Agent ended (may retry or finalize)
-            if (!event.willRetry) {
+            // Agent ended (may retry or finalize).
+            //
+            // `attemptError` means the last attempt failed. Do not send
+            // `done` even when willRetry is false: the SDK's post-run loop
+            // may still compact and continue, and a truly terminal failure
+            // is reported by the invoke rejection once `prompt()` settles.
+            // Sending `done` here would settle the renderer as a success
+            // first and hide the failure.
+            if (!event.willRetry && !attemptError) {
               // Send context usage before done
               try {
                 const ctxUsage = session.getContextUsage();
@@ -2014,6 +2037,14 @@ export function createRealChatService(
           await promptPluginTurn(session, { ...params, content: turn.content, pluginMessage: turn.pluginMessage });
         } else {
           await session.prompt(turn.content, turn.images?.length ? { images: turn.images } : undefined);
+        }
+
+        // The run has settled and the newest assistant message is still an
+        // error: no retry produced an answer. Throw so main rejects the
+        // invoke and the renderer ends the stream with this message. An
+        // abort wins — a user stop is not a failure.
+        if (attemptError && !settledAborted && !signal?.aborted) {
+          throw new Error(attemptError);
         }
 
         // The turn's starting message only exists once the SDK has persisted

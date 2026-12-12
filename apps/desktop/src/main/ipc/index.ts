@@ -167,7 +167,9 @@ export function registerIpcHandlers(
         type: 'error',
         error: `Unsupported streaming method: ${method}`,
       });
-      return;
+      // The renderer treats invoke rejection as the terminal outcome; an
+      // error chunk alone no longer ends the stream (see IPCTransport).
+      throw new Error(`Unsupported streaming method: ${method}`);
     }
 
     const p = params as unknown as SendMessageParams;
@@ -187,12 +189,29 @@ export function registerIpcHandlers(
         type: 'error',
         error: err instanceof Error ? err.message : 'Unknown error',
       });
+      // A settled failure has to reject the invoke: the renderer now keeps
+      // listening through per-attempt error chunks (auto-retry), so the
+      // rejection is what finally ends the run.
+      throw err;
     }
   });
 
   // ── Stream abort (for AbortSignal-based cancellation from renderer) ──
-  ipcMain.handle('pi:sdk:stream:abort', async (_event, { streamId }) => {
-    await chatService.stopGeneration(streamId);
+  ipcMain.handle('pi:sdk:stream:abort', async (_event, payload: unknown) => {
+    const { streamId, sessionId } = (payload ?? {}) as {
+      streamId?: unknown;
+      sessionId?: unknown;
+    };
+    // stopGeneration keys on the conversation, not the random stream id.
+    // An unknown target is a no-op — never fall through to abort-all.
+    const target =
+      typeof sessionId === 'string' && sessionId
+        ? sessionId
+        : typeof streamId === 'string'
+          ? streamId
+          : '';
+    if (!target) return;
+    await chatService.stopGeneration(target);
   });
 
   return { chatService };
