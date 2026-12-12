@@ -33,6 +33,25 @@ const typeLabels: Record<MentionTarget, string> = {
   code: 'Code',
 };
 
+/**
+ * Filter mention items by query, then reorder them into the grouped order the
+ * menu renders (group by type, in order of first appearance). Keyboard
+ * navigation indexes into this list, so it must stay in sync with what is on
+ * screen — otherwise Enter selects a different item than the highlighted row.
+ */
+export function getVisibleMentionItems(items: MentionItem[], query: string): MentionItem[] {
+  const filtered = query
+    ? items.filter((i) => i.label.toLowerCase().includes(query.toLowerCase()))
+    : items;
+
+  const grouped: Record<string, MentionItem[]> = {};
+  for (const item of filtered) {
+    if (!grouped[item.type]) grouped[item.type] = [];
+    grouped[item.type].push(item);
+  }
+  return Object.values(grouped).flat();
+}
+
 export function MentionMenu({ items, query, highlightedIndex, onSelect }: MentionMenuProps) {
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -43,9 +62,7 @@ export function MentionMenu({ items, query, highlightedIndex, onSelect }: Mentio
     el?.scrollIntoView({ block: 'nearest' });
   }, [highlightedIndex]);
 
-  const filtered = query
-    ? items.filter((i) => i.label.toLowerCase().includes(query.toLowerCase()))
-    : items;
+  const filtered = getVisibleMentionItems(items, query);
 
   if (filtered.length === 0) return null;
 
@@ -57,11 +74,6 @@ export function MentionMenu({ items, query, highlightedIndex, onSelect }: Mentio
     },
     {} as Record<string, MentionItem[]>,
   );
-
-  let globalIndex = 0;
-  for (const groupItems of Object.values(grouped)) {
-    globalIndex += groupItems.length;
-  }
 
   let idx = 0;
 

@@ -14,8 +14,8 @@ import { useComposerStore } from '@/stores/composer-store';
 import { ComposerInput } from './composer-input';
 import { SendButton } from './send-button';
 import { FileUploadButton } from './file-upload-button';
-import { SlashCommandMenu } from './slash-command-menu';
-import { MentionMenu } from './mention-menu';
+import { SlashCommandMenu, getVisibleCommands } from './slash-command-menu';
+import { MentionMenu, getVisibleMentionItems } from './mention-menu';
 import { SlashCommandDialog, type SlashCommandDialogData } from './slash-command-dialog';
 import type { MentionItem } from './mention-menu';
 import { AttachmentPreviewBar } from './attachment-preview-bar';
@@ -1494,16 +1494,12 @@ export function Composer() {
   // Compute total filtered items for both menus (for index clamping)
   const totalSlashItems = useMemo(() => {
     if (!showSlashMenu) return 0;
-    return slashItems.filter(
-      (c) => !slashQuery || c.name.toLowerCase().includes(slashQuery.toLowerCase()),
-    ).length;
+    return getVisibleCommands(slashItems, slashQuery).length;
   }, [showSlashMenu, slashQuery, slashItems]);
 
   const totalMentionItems = useMemo(() => {
     if (!showMentionMenu) return 0;
-    return mentionItems.filter(
-      (i) => !mentionQuery || i.label.toLowerCase().includes(mentionQuery.toLowerCase()),
-    ).length;
+    return getVisibleMentionItems(mentionItems, mentionQuery).length;
   }, [showMentionMenu, mentionQuery, mentionItems]);
 
   // Keyboard navigation handlers for popup menus
@@ -1522,9 +1518,7 @@ export function Composer() {
     (cmd?: import('@pi/types').SlashCommand & { skillId?: string }) => {
       // If called without args (Enter key), select highlighted item
       if (!cmd) {
-        const filtered = slashItems.filter(
-          (c) => !slashQuery || c.name.toLowerCase().includes(slashQuery.toLowerCase()),
-        );
+        const filtered = getVisibleCommands(slashItems, slashQuery);
         cmd = filtered[highlightedSlashIndex];
         if (!cmd) return;
       }
@@ -1576,9 +1570,7 @@ export function Composer() {
   const handleMentionSelect = useCallback(
     (item?: MentionItem) => {
       if (!item) {
-        const filtered = mentionItems.filter(
-          (i) => !mentionQuery || i.label.toLowerCase().includes(mentionQuery.toLowerCase()),
-        );
+        const filtered = getVisibleMentionItems(mentionItems, mentionQuery);
         item = filtered[highlightedMentionIndex];
         if (!item) return;
       }

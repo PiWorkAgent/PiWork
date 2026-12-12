@@ -11,6 +11,26 @@ interface SlashCommandMenuProps {
   onSelect: (command: SlashCommand) => void;
 }
 
+/**
+ * Filter commands by query, then reorder them into the grouped order the menu
+ * renders (group by category, in order of first appearance). Keyboard
+ * navigation indexes into this list, so it must stay in sync with what is on
+ * screen — otherwise Enter selects a different command than the highlighted row.
+ */
+export function getVisibleCommands(commands: SlashCommand[], query: string): SlashCommand[] {
+  const filtered = query
+    ? commands.filter((c) => c.name.toLowerCase().includes(query.toLowerCase()))
+    : commands;
+
+  const grouped: Record<string, SlashCommand[]> = {};
+  for (const cmd of filtered) {
+    const cat = cmd.category || 'other';
+    if (!grouped[cat]) grouped[cat] = [];
+    grouped[cat].push(cmd);
+  }
+  return Object.values(grouped).flat();
+}
+
 export function SlashCommandMenu({ commands, query, highlightedIndex, onSelect }: SlashCommandMenuProps) {
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -22,9 +42,7 @@ export function SlashCommandMenu({ commands, query, highlightedIndex, onSelect }
     el?.scrollIntoView({ block: 'nearest' });
   }, [highlightedIndex]);
 
-  const filtered = query
-    ? commands.filter((c) => c.name.toLowerCase().includes(query.toLowerCase()))
-    : commands;
+  const filtered = getVisibleCommands(commands, query);
 
   if (filtered.length === 0) return null;
 

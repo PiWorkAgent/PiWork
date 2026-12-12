@@ -3,10 +3,13 @@ import { useCommandStore } from '@/stores/command-store';
 
 /**
  * Regex to match /command and @mention tokens.
- * Only matches at word boundaries (start of string or after whitespace).
- * The capturing group includes leading whitespace so split() preserves spacing.
+ * A token starts at the beginning of the string or after anything that is not
+ * an ASCII word character and not email/path punctuation — CJK text has no
+ * spaces, so "看下@文件" must still render the mention badge.
+ * The boundary character stays out of the match (lookbehind) so split()
+ * preserves it as plain text.
  */
-const TOKEN_PATTERN = /((?:^|\s)(?:\/[^\s]+|@[^\s]+))/g;
+const TOKEN_PATTERN = /((?<![\w.+~/-])(?:\/[^\s]+|@[^\s]+))/g;
 
 /** Known slash command names (registry: host + plugin commands) — read at call time. */
 function getSlashCommandNames(): Set<string> {
@@ -19,7 +22,7 @@ function getSlashCommandNames(): Set<string> {
  * Slash tokens must be a known command; @mentions are always recognized.
  */
 function isToken(text: string): boolean {
-  if (!/^(?:\s*)(?:\/[^\s]+|@[^\s]+)$/.test(text)) return false;
+  if (!/^(?:\/[^\s]+|@[^\s]+)$/.test(text)) return false;
   const trimmed = text.trimStart();
   if (trimmed.startsWith('/') && !getSlashCommandNames().has(trimmed)) return false;
   return true;

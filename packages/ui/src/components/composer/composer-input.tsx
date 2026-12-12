@@ -41,9 +41,14 @@ interface ComposerInputProps {
 
 /**
  * Regex matching /command and @mention tokens at word boundaries.
+ *
+ * A token starts at the beginning of the text or after anything that is not
+ * an ASCII word character and not email/path punctuation. CJK text has no
+ * spaces between words, so "看下@文件" must still produce a mention — hence the
+ * exclusions rather than a plain whitespace requirement.
  * Must be kept in sync with token-parser.tsx.
  */
-const TOKEN_PATTERN = /((?:^|\s)(?:\/[^\s]+|@[^\s]+))/g;
+const TOKEN_PATTERN = /((?<![\w.+~/-])(?:\/[^\s]+|@[^\s]+))/g;
 
 /** Known slash command names — only these render as command chips. */
 function useSlashCommandNames(): Set<string> {
@@ -187,17 +192,17 @@ export function ComposerInput({
 
       const textBeforeCursor = rawValue;
 
-      // Only detect slash commands when / is at start of input or after whitespace,
-      // so paths like "path/to/file" don't accidentally trigger the menu.
-      const slashMatch = textBeforeCursor.match(/(?:^|\s)\/(\w*)$/);
+      // Detect slash commands unless / continues a path or word ("path/to/file"),
+      // while still allowing them after CJK text ("看下/help" — no spaces there).
+      const slashMatch = textBeforeCursor.match(/(?<![\w.+~/-])\/(\w*)$/);
       if (slashMatch && onSlashDetected) {
         onSlashDetected(slashMatch[1]);
         return;
       }
 
-      // Only detect mentions when @ is at start of input or after whitespace,
-      // so emails like "user@example.com" don't accidentally trigger the menu.
-      const mentionMatch = textBeforeCursor.match(/(?:^|\s)@([^\s]*)$/);
+      // Detect mentions unless @ continues a word ("user@example.com"),
+      // while still allowing them after CJK text ("看下@文件").
+      const mentionMatch = textBeforeCursor.match(/(?<![\w.+~/-])@([^\s]*)$/);
       if (mentionMatch && onMentionDetected) {
         onMentionDetected(mentionMatch[1]);
         return;
