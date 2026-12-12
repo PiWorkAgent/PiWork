@@ -8,6 +8,7 @@ import { toast } from '@/stores/toast-store';
 import { useI18n } from '@/i18n';
 import { FileTreeNode } from './file-tree-node';
 import { Button } from '@/components/ui/button';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -268,21 +269,26 @@ export function FileTree() {
       <div className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-muted-foreground">
         <Folder className="h-3.5 w-3.5" />
         <span className="flex-1">{t('文件')}</span>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-5 w-5"
-          onClick={() => {
-            queryClient.invalidateQueries({ queryKey: ['files', activeWorkspaceId] });
-            // Re-check existence too: the folder may have been removed outside
-            // the app since the last focus refetch.
-            queryClient.invalidateQueries({ queryKey: ['workspace-missing', activeWorkspaceId] });
-          }}
-          disabled={isFetching}
-          aria-label={t('刷新文件')}
-        >
-          <RefreshCw className={isFetching ? 'animate-spin' : ''} style={{ width: 12, height: 12 }} />
-        </Button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-5 w-5"
+              onClick={() => {
+                queryClient.invalidateQueries({ queryKey: ['files', activeWorkspaceId] });
+                // Re-check existence too: the folder may have been removed outside
+                // the app since the last focus refetch.
+                queryClient.invalidateQueries({ queryKey: ['workspace-missing', activeWorkspaceId] });
+              }}
+              disabled={isFetching}
+              aria-label={t('刷新文件')}
+            >
+              <RefreshCw className={isFetching ? 'animate-spin' : ''} style={{ width: 12, height: 12 }} />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{t('刷新文件')}</TooltipContent>
+        </Tooltip>
       </div>
 
       <div className="flex items-center gap-2 px-3 py-1">

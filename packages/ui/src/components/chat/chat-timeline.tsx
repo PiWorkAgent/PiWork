@@ -20,6 +20,7 @@ import { StreamingIndicator } from './streaming-indicator';
 import { StreamErrorMessage } from './stream-error-message';
 import { LoadingSpinner } from '@/components/common/loading-spinner';
 import { ErrorState } from '@/components/common/error-state';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import type { Message, UserMessage, ContentBlock, TokenUsage, ToolCallBlock, PluginMessage, Attachment } from '@pi/types';
 import type { AssistantMessage } from '@pi/types';
 import { toast } from '@/stores/toast-store';
@@ -973,13 +974,18 @@ export function ChatTimeline() {
 
       {/* Floating scroll-to-bottom button */}
       {isStreaming && !isAtBottom && (
-        <button
-          onClick={scrollToBottom}
-          className="absolute bottom-4 right-4 z-10 flex h-9 w-9 items-center justify-center rounded-full border bg-background shadow-xs hover:bg-muted transition-colors"
-          aria-label={t('滚动到底部')}
-        >
-          <ArrowDown className="h-4 w-4" />
-        </button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              onClick={scrollToBottom}
+              className="absolute bottom-4 right-4 z-10 flex h-9 w-9 items-center justify-center rounded-full border bg-background shadow-xs hover:bg-muted transition-colors"
+              aria-label={t('滚动到底部')}
+            >
+              <ArrowDown className="h-4 w-4" />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="left">{t('滚动到底部')}</TooltipContent>
+        </Tooltip>
       )}
     </div>
   );

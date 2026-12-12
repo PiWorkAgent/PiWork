@@ -1,6 +1,7 @@
 import { Hand, Loader2, MessageSquare, MoreHorizontal, SquareArrowOutUpRight, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useComposerStore } from '@/stores/composer-store';
 import { useAskStore } from '@/stores/ask-store';
 import { usePermissionStore } from '@/stores/permission-store';
@@ -76,17 +77,22 @@ export function SessionItem({
         </span>
       )}
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="h-6 w-6 opacity-0 group-hover:opacity-100"
-            onClick={(e) => e.stopPropagation()}
-            aria-label={t('更多选项')}
-          >
-            <MoreHorizontal className="h-3 w-3" />
-          </Button>
-        </DropdownMenuTrigger>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="h-6 w-6 opacity-0 group-hover:opacity-100"
+                onClick={(e) => e.stopPropagation()}
+                aria-label={t('更多选项')}
+              >
+                <MoreHorizontal className="h-3 w-3" />
+              </Button>
+            </DropdownMenuTrigger>
+          </TooltipTrigger>
+          <TooltipContent side="right">{t('更多选项')}</TooltipContent>
+        </Tooltip>
         <DropdownMenuContent align="end" className="w-40">
           {onOpenInNewWindow && (
             <DropdownMenuItem onClick={() => onOpenInNewWindow()}>

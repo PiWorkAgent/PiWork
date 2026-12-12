@@ -204,6 +204,7 @@ export function MermaidDiagram({ source, isStreaming }: MermaidDiagramProps) {
             onClick={() => setZoomed(!zoomed)}
             className="flex items-center gap-1 text-[0.625rem] text-muted-foreground hover:text-foreground transition-colors"
             aria-label={zoomed ? t('缩小') : t('放大')}
+            title={zoomed ? t('缩小') : t('放大')}
           >
             {zoomed ? (
               <Minimize2 className="h-3 w-3" />
@@ -215,6 +216,7 @@ export function MermaidDiagram({ source, isStreaming }: MermaidDiagramProps) {
             onClick={handleCopy}
             className="flex items-center gap-1 text-[0.625rem] text-muted-foreground hover:text-foreground transition-colors"
             aria-label={copied ? t('已复制') : t('复制源码')}
+            title={copied ? t('已复制') : t('复制源码')}
           >
             {copied ? (
               <>

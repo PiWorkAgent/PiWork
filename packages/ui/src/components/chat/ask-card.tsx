@@ -104,6 +104,7 @@ export function AskCard({ request, inline = false }: { request: AskRequest; inli
                 type="button"
                 onClick={() => goTo(i)}
                 aria-label={t('跳到第 {current} 题', { current: i + 1 })}
+                title={t('跳到第 {current} 题', { current: i + 1 })}
                 aria-current={i === index ? 'step' : undefined}
                 className="group flex-1 py-1"
               >

@@ -376,16 +376,21 @@ function MessageBubbleImpl({
               of N, and the arrows show the others. */}
           {message.branch && message.branch.count > 1 && (
             <div className="flex items-center gap-0.5 text-[0.625rem] text-muted-foreground/60 tabular-nums">
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="h-5 w-5 text-muted-foreground/50 hover:text-foreground"
-                disabled={branchSwitchingDisabled || message.branch.index === 0}
-                onClick={() => onSwitchBranch?.(message.branch!.targets[message.branch!.index - 1])}
-                aria-label={t('上一个版本')}
-              >
-                <ChevronLeft className="h-3 w-3" />
-              </Button>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="h-5 w-5 text-muted-foreground/50 hover:text-foreground"
+                    disabled={branchSwitchingDisabled || message.branch.index === 0}
+                    onClick={() => onSwitchBranch?.(message.branch!.targets[message.branch!.index - 1])}
+                    aria-label={t('上一个版本')}
+                  >
+                    <ChevronLeft className="h-3 w-3" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{t('上一个版本')}</TooltipContent>
+              </Tooltip>
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span className="cursor-default">
@@ -399,16 +404,21 @@ function MessageBubbleImpl({
                   })}
                 </TooltipContent>
               </Tooltip>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="h-5 w-5 text-muted-foreground/50 hover:text-foreground"
-                disabled={branchSwitchingDisabled || message.branch.index === message.branch.count - 1}
-                onClick={() => onSwitchBranch?.(message.branch!.targets[message.branch!.index + 1])}
-                aria-label={t('下一个版本')}
-              >
-                <ChevronRight className="h-3 w-3" />
-              </Button>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="h-5 w-5 text-muted-foreground/50 hover:text-foreground"
+                    disabled={branchSwitchingDisabled || message.branch.index === message.branch.count - 1}
+                    onClick={() => onSwitchBranch?.(message.branch!.targets[message.branch!.index + 1])}
+                    aria-label={t('下一个版本')}
+                  >
+                    <ChevronRight className="h-3 w-3" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{t('下一个版本')}</TooltipContent>
+              </Tooltip>
             </div>
           )}
           <span className="text-[0.625rem] text-muted-foreground/50 tabular-nums">

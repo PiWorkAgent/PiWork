@@ -96,6 +96,7 @@ export function CustomProvidersSection({
                       size="icon"
                       className="h-7 w-7"
                       aria-label={t('编辑服务商')}
+                      title={t('编辑服务商')}
                       onClick={() => onEditProvider(name)}
                     >
                       <Pencil className="h-3.5 w-3.5" />
@@ -105,6 +106,7 @@ export function CustomProvidersSection({
                       size="icon"
                       className="h-7 w-7 text-destructive hover:text-destructive"
                       aria-label={t('删除服务商')}
+                      title={t('删除服务商')}
                       onClick={() => onDeleteProvider(name)}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -198,6 +200,7 @@ export function CustomProvidersSection({
                             size="icon"
                             className="h-6 w-6"
                             aria-label={t('编辑模型')}
+                            title={t('编辑模型')}
                             onClick={() => onEditModel(name, model)}
                           >
                             <Pencil className="h-3 w-3" />
@@ -207,6 +210,7 @@ export function CustomProvidersSection({
                             size="icon"
                             className="h-6 w-6 text-destructive hover:text-destructive"
                             aria-label={t('删除模型')}
+                            title={t('删除模型')}
                             onClick={() => onDeleteModel(name, model.id)}
                           >
                             <Trash2 className="h-3 w-3" />

@@ -6,6 +6,7 @@ import { cn, isPreviewableInRightPanel } from '@/lib/utils';
 import { streamReducer, initialStreamingState } from '@/lib/stream-reducer';
 import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useSDK } from '@/hooks/use-sdk';
 import { useUIStore } from '@/stores/ui-store';
 import { activateSession } from '@/lib/window-actions';
@@ -1790,15 +1791,20 @@ export function Composer() {
               <span className="@max-[520px]:hidden">{t('引导')}</span>
               <kbd className="ml-0.5 hidden text-[0.625rem] opacity-60 @[520px]:inline">{STEER_GLYPH}</kbd>
             </Button>
-            <Button
-              size="icon"
-              variant="destructive"
-              onClick={handleStopGeneration}
-              className="h-8 w-8 shrink-0"
-              aria-label={t('停止生成')}
-            >
-              <Square className="h-3.5 w-3.5" />
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  size="icon"
+                  variant="destructive"
+                  onClick={handleStopGeneration}
+                  className="h-8 w-8 shrink-0"
+                  aria-label={t('停止生成')}
+                >
+                  <Square className="h-3.5 w-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="top">{t('停止生成')}</TooltipContent>
+            </Tooltip>
           </>
         ) : (
           <SendButton

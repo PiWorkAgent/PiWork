@@ -710,6 +710,7 @@ function TabPill({
       <button
         type="button"
         aria-label={t('关闭 {title}', { title })}
+        title={t('关闭 {title}', { title })}
         data-panel-tab-close={tabKey}
         onClick={(e) => {
           e.stopPropagation();

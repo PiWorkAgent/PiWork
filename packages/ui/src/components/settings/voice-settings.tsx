@@ -782,7 +782,7 @@ function ProviderCard({
             {active && <Badge variant="secondary" className="text-[0.5625rem]">{t('当前服务商')}</Badge>}
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
-            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={onEdit} aria-label={t('编辑')}>
+            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={onEdit} aria-label={t('编辑')} title={t('编辑')}>
               <Pencil className="h-3.5 w-3.5" />
             </Button>
             <Button
@@ -791,6 +791,7 @@ function ProviderCard({
               className="h-7 w-7 text-destructive hover:text-destructive"
               onClick={onDelete}
               aria-label={t('删除')}
+              title={t('删除')}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
