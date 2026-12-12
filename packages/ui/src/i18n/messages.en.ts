@@ -956,8 +956,9 @@ export const EN_MESSAGES = {
   更新内容: "What's new",
   '在 GitHub 上查看': 'View on GitHub',
   '发布于 {date}': 'Published {date}',
-  '更新包会下载到本机的下载文件夹，安装前需要退出 PiWork。':
-    'The installer downloads to your Downloads folder; PiWork quits before installing it.',
+  '更新包会下载到本机的': 'The installer downloads to your ',
+  下载文件夹: 'Downloads folder',
+  '，安装前需要退出 PiWork。': ', and PiWork quits before installing it.',
   对话导航: 'Conversation navigation',
   // ── Workspace file index / embedding ──
   嵌入模型: 'Embedding model',

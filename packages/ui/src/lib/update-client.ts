@@ -89,6 +89,10 @@ export const updateApi = {
   reveal: (filePath: string): Promise<{ ok: boolean; error: string | null }> =>
     invoke('pi:update:reveal', filePath) as Promise<{ ok: boolean; error: string | null }>,
 
+  /** Open the folder installers are saved in (created if it does not exist). */
+  openDownloadsDir: (): Promise<{ ok: boolean; error: string | null }> =>
+    invoke('pi:update:open-downloads') as Promise<{ ok: boolean; error: string | null }>,
+
   /** A check found a release: open 设置 → 关于. */
   onOpen: (callback: () => void): (() => void) => {
     const api = electronApi() as

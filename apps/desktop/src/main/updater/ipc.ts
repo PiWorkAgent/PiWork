@@ -61,4 +61,8 @@ export function registerUpdateIpc(manager: UpdateManager): void {
   });
 
   ipcMain.handle('pi:update:reveal', (_event, filePath: unknown) => manager.reveal(filePath));
+
+  // The 关于 footer links "下载文件夹" here: a fixed, service-owned path, not
+  // a renderer-supplied one — this must not become a general open-any-path API.
+  ipcMain.handle('pi:update:open-downloads', () => manager.openDownloadsDir());
 }

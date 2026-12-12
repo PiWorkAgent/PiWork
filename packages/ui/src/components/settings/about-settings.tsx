@@ -182,6 +182,12 @@ export function AboutSettingsPage() {
     if (!res.ok && res.error) setActionError(res.error);
   };
 
+  const openDownloadsDir = async () => {
+    setActionError(null);
+    const res = await updateApi.openDownloadsDir();
+    if (!res.ok && res.error) setActionError(res.error);
+  };
+
   // The downloaded file belongs to the release on screen only when the names
   // match — after an update is published, the old installer is not an answer.
   const assetName = result?.asset?.name ?? null;
@@ -453,7 +459,15 @@ export function AboutSettingsPage() {
       </div>
 
       <p className="pb-4 pt-2 text-[0.6875rem] text-muted-foreground/70">
-        {t('更新包会下载到本机的下载文件夹，安装前需要退出 PiWork。')}
+        {t('更新包会下载到本机的')}
+        <button
+          type="button"
+          onClick={() => void openDownloadsDir()}
+          className="mx-0.5 text-muted-foreground underline underline-offset-2 transition-colors hover:text-foreground"
+        >
+          {t('下载文件夹')}
+        </button>
+        {t('，安装前需要退出 PiWork。')}
       </p>
 
       <AlertDialog open={confirmingInstall} onOpenChange={setConfirmingInstall}>

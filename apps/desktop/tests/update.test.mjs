@@ -309,3 +309,18 @@ test('install hands the file to the OS and quits first on macOS/Windows', async 
 
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('the downloads folder is created before it is opened', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'piwork-update-'));
+  const dir = join(root, 'PiWork-updates');
+  assert.equal(existsSync(dir), false);
+
+  // The 关于 footer links here before any download has happened, so an empty
+  // folder is still the right answer.
+  const result = await serviceFor({ downloadsDir: dir }).openDownloadsDir();
+  assert.equal(result.ok, true);
+  assert.equal(result.error, null);
+  assert.equal(existsSync(dir), true);
+
+  rmSync(root, { recursive: true, force: true });
+});

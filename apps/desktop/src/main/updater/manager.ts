@@ -31,7 +31,13 @@ export const UPDATE_PROGRESS_CHANNEL = 'pi:update:progress';
 
 type ServiceLike = Pick<
   UpdateService,
-  'check' | 'download' | 'cancel' | 'snapshot' | 'openInstaller' | 'reveal'
+  | 'check'
+  | 'download'
+  | 'cancel'
+  | 'snapshot'
+  | 'openInstaller'
+  | 'reveal'
+  | 'openDownloadsDir'
 >;
 type PrefsLike = Pick<UpdatePrefsService, 'get' | 'set'>;
 
@@ -180,6 +186,10 @@ export class UpdateManager {
 
   reveal(filePath: unknown): { ok: boolean; error: string | null } {
     return this.service.reveal(filePath);
+  }
+
+  openDownloadsDir(): Promise<{ ok: boolean; error: string | null }> {
+    return this.service.openDownloadsDir();
   }
 
   private startAutoDownload(asset: UpdateAsset): void {

@@ -369,6 +369,23 @@ export class UpdateService {
   }
 
   /**
+   * Open the folder installers are saved in (`<Downloads>/PiWork-updates`).
+   *
+   * Created on demand so the link works before the first download: an empty
+   * folder is still the right answer to "where do these go?".
+   */
+  async openDownloadsDir(): Promise<{ ok: boolean; error: string | null }> {
+    const dir = this.downloadsDir();
+    try {
+      await mkdir(dir, { recursive: true });
+      const error = await shell.openPath(dir);
+      return { ok: !error, error: error || null };
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) };
+    }
+  }
+
+  /**
    * Only files this service downloaded may be opened — the renderer must not
    * be able to turn "打开安装包" into a general "run this path" primitive.
    */
