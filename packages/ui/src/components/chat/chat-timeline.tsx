@@ -7,6 +7,7 @@ import { useUIStore } from '@/stores/ui-store';
 import { useBuiltinModelsQuery, useVoiceSettingsQuery, hasVoiceApi } from '@/lib/voice/voice-client';
 import { stopSpeaking, useVoicePlaybackStore } from '@/stores/voice-playback-store';
 import { useComposerStore } from '@/stores/composer-store';
+import { useCommandOutputStore } from '@/stores/command-output-store';
 import { usePluginStore } from '@/stores/plugin-store';
 import { stripAppendedContext } from '@/lib/quote-helpers';
 import { activateSession } from '@/lib/window-actions';
@@ -324,17 +325,29 @@ export function ChatTimeline() {
     placeholderData: keepPreviousData,
   });
 
+  // Host slash-command output (/help, /config, /model) is client-side, keyed by
+  // conversation, and interleaved with the stored transcript by timestamp.
+  const commandOutputs = useCommandOutputStore((s) =>
+    activeSessionId ? s.bySession[activeSessionId] : undefined,
+  );
+
   // Plugin messages can be muted per plugin (a user preference). Muting hides
   // them from the timeline but does not delete the session entries: unmuting
   // restores the history, and an `agentVisible` message still reaches the model.
   const storedMessages = useMemo(() => {
-    const all = session?.messages ?? [];
+    const stored = session?.messages ?? [];
+    const all =
+      commandOutputs && commandOutputs.length > 0
+        ? [...stored, ...commandOutputs].sort(
+            (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt),
+          )
+        : stored;
     if (mutedPlugins.length === 0) return all;
     const muted = new Set(mutedPlugins);
     return all.filter(
       (m) => m.role !== 'plugin' || !muted.has((m as PluginMessage).pluginId),
     );
-  }, [session?.messages, mutedPlugins]);
+  }, [session?.messages, mutedPlugins, commandOutputs]);
 
   // Repeated edits of one file draw the same card every batch. Only the first
   // and last call that touched a path within a run keep their card body; the
@@ -387,6 +400,9 @@ export function ChatTimeline() {
     const onCleared = (payload: unknown) => {
       const sessionId = (payload as { sessionId?: string } | null)?.sessionId;
       if (!sessionId) return;
+      // Command output was shown for the old conversation; a cleared one starts
+      // with an empty transcript again.
+      useCommandOutputStore.getState().clearSession(sessionId);
       void queryClient.invalidateQueries({ queryKey: ['session', sessionId] });
       void queryClient.invalidateQueries({ queryKey: ['sessions'] });
     };

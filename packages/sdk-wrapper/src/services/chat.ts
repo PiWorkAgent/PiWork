@@ -42,8 +42,10 @@ export interface SendMessageParams {
 }
 
 export interface StreamChunk {
-  type: 'text' | 'block' | 'usage' | 'context' | 'stats' | 'message_start' | 'message_timing' | 'tool_timing' | 'queue_update' | 'turn_start' | 'done' | 'error';
+  type: 'text' | 'block' | 'usage' | 'context' | 'stats' | 'message_start' | 'message_timing' | 'tool_timing' | 'queue_update' | 'turn_start' | 'handled' | 'custom_message' | 'done' | 'error';
   content?: string;
+  /** Origin of a `custom_message` chunk (extension custom message type). */
+  customType?: string;
   block?: ContentBlock;
   error?: string;
   usage?: TokenUsage;
@@ -87,6 +89,16 @@ export interface CompactResult {
   firstKeptEntryId: string;
   tokensBefore: number;
   details?: unknown;
+}
+
+/**
+ * A slash command the live pi session can execute itself: an extension
+ * command or a prompt template. `name` carries no leading slash.
+ */
+export interface SessionCommandInfo {
+  name: string;
+  description?: string;
+  source: 'extension' | 'prompt';
 }
 
 export interface ChatService {
@@ -147,6 +159,17 @@ export interface ChatService {
     messageId: string,
     pluginId: string,
   ): Promise<{ entryId: string; revision: number }>;
+  /**
+   * List the slash commands the session's loaded resources contribute —
+   * extension commands and prompt templates, the subset of pi's command menu
+   * its `prompt()` can actually execute.
+   */
+  listCommands(sessionId: string, workspaceCwd?: string): Promise<SessionCommandInfo[]>;
+  /**
+   * Drop the cached live session so the next prompt rebuilds its resources —
+   * extensions, skills, prompt templates and context files (pi's /reload).
+   */
+  reloadResources?(sessionId: string): Promise<void>;
   stopGeneration(sessionId: string): Promise<void>;
   /**
    * Queue a steering message that is delivered after the current assistant turn's

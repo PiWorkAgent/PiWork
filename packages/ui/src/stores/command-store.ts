@@ -13,11 +13,21 @@ export interface RegisteredCommand extends SlashCommand {
  * owns the declarative command list that the slash menu renders.
  */
 export const HOST_COMMANDS: RegisteredCommand[] = [
-  { id: 'cmd-help', name: '/help', description: 'Show help information', category: 'chat', source: 'host' },
-  { id: 'cmd-clear', name: '/clear', description: 'Clear the current conversation', category: 'chat', source: 'host' },
-  { id: 'cmd-compact', name: '/compact', description: 'Compact conversation context', category: 'chat', source: 'host' },
-  { id: 'cmd-model', name: '/model', description: 'Switch the AI model', category: 'config', source: 'host' },
-  { id: 'cmd-config', name: '/config', description: 'Show or update config', category: 'config', source: 'host' },
+  { id: 'cmd-compact', name: '/compact', description: 'Compact conversation context', category: 'pi', source: 'host' },
+  { id: 'cmd-model', name: '/model', description: 'Switch the AI model', category: 'pi', source: 'host' },
+  // pi's built-in interactive commands that have a desktop equivalent. pi
+  // implements these in its TUI, not in the SDK, so each one is mapped to a
+  // host action here rather than forwarded to the session.
+  { id: 'cmd-pi-settings', name: '/settings', description: 'Open settings', category: 'pi', source: 'host' },
+  { id: 'cmd-pi-thinking', name: '/thinking', description: 'Set thinking level', category: 'pi', source: 'host' },
+  { id: 'cmd-pi-new', name: '/new', description: 'Start a new session', category: 'pi', source: 'host' },
+  { id: 'cmd-pi-name', name: '/name', description: 'Set session display name', category: 'pi', source: 'host' },
+  { id: 'cmd-pi-session', name: '/session', description: 'Show session info and stats', category: 'pi', source: 'host' },
+  { id: 'cmd-pi-hotkeys', name: '/hotkeys', description: 'Show all keyboard shortcuts', category: 'pi', source: 'host' },
+  { id: 'cmd-pi-copy', name: '/copy', description: 'Copy last agent message to clipboard', category: 'pi', source: 'host' },
+  { id: 'cmd-pi-login', name: '/login', description: 'Configure provider authentication', category: 'pi', source: 'host' },
+  { id: 'cmd-pi-logout', name: '/logout', description: 'Remove provider authentication', category: 'pi', source: 'host' },
+  { id: 'cmd-pi-reload', name: '/reload', description: 'Reload extensions, skills, prompts, and context', category: 'pi', source: 'host' },
 ];
 
 /**
@@ -26,11 +36,18 @@ export const HOST_COMMANDS: RegisteredCommand[] = [
  * Plugin commands keep their own description — that text belongs to the plugin.
  */
 const HOST_COMMAND_DESCRIPTIONS: Record<string, MessageKey> = {
-  '/help': '显示帮助信息',
-  '/clear': '清空当前对话',
   '/compact': '压缩对话上下文',
   '/model': '切换 AI 模型',
-  '/config': '查看或修改配置',
+  '/settings': '打开设置',
+  '/thinking': '设置思考等级',
+  '/new': '新建会话',
+  '/name': '重命名当前会话',
+  '/session': '显示会话信息',
+  '/hotkeys': '显示快捷键',
+  '/copy': '复制上一条回复',
+  '/login': '登录服务商',
+  '/logout': '退出服务商登录',
+  '/reload': '重载扩展、技能、模板与上下文',
 };
 
 export function commandDescription(
@@ -46,6 +63,8 @@ export const COMMAND_CATEGORY_LABELS: Record<string, MessageKey> = {
   skill: '技能',
   config: '配置',
   plugin: '插件',
+  session: '会话命令',
+  pi: 'Pi 命令',
   other: '其他',
 };
 

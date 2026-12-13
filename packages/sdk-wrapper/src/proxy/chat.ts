@@ -61,6 +61,18 @@ export function createProxyChatService(transport: Transport): ChatService {
       return transport.request('chat.getMessages', { sessionId, limit, offset }) as ReturnType<ChatService['getMessages']>;
     },
 
+    async listCommands(sessionId: string, workspaceCwd?: string) {
+      return transport.request('chat.listCommands', { sessionId, workspaceCwd }) as ReturnType<
+        ChatService['listCommands']
+      >;
+    },
+
+    async reloadResources(sessionId: string) {
+      return transport.request('chat.reloadResources', { sessionId }) as ReturnType<
+        NonNullable<ChatService['reloadResources']>
+      >;
+    },
+
     async stopGeneration(sessionId: string) {
       return transport.request('chat.stopGeneration', { sessionId }) as ReturnType<ChatService['stopGeneration']>;
     },

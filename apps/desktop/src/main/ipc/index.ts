@@ -362,6 +362,10 @@ async function handleChat(action: string, params: unknown): Promise<unknown> {
       return chatService.switchBranch(p.sessionId as string, p.entryId as string);
     case 'compact':
       return chatService.compact(p.sessionId as string, p.customInstructions as string | undefined);
+    case 'listCommands':
+      return chatService.listCommands(p.sessionId as string, p.workspaceCwd as string | undefined);
+    case 'reloadResources':
+      return chatService.reloadResources?.(p.sessionId as string);
     // ── agent context (Settings → 上下文 and host tools) ──
     case 'getAgentContextConfig':
       return chatService.getAgentContextConfig(

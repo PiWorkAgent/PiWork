@@ -194,7 +194,9 @@ export function ComposerInput({
 
       // Detect slash commands unless / continues a path or word ("path/to/file"),
       // while still allowing them after CJK text ("看下/help" — no spaces there).
-      const slashMatch = textBeforeCursor.match(/(?<![\w.+~/-])\/(\w*)$/);
+      // The query is any non-space run so typed names with `-`/`:` (extension
+      // commands, `/skill:<name>`) keep the menu open.
+      const slashMatch = textBeforeCursor.match(/(?<![\w.+~/-])\/([^\s]*)$/);
       if (slashMatch && onSlashDetected) {
         onSlashDetected(slashMatch[1]);
         return;

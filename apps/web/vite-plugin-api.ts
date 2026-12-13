@@ -273,6 +273,8 @@ async function handleRequest(server: ViteDevServer, method: string, params: any)
         case 'navigateTree': return chatService.navigateTree(params.sessionId, params.entryId, params.options);
         case 'switchBranch': return chatService.switchBranch(params.sessionId, params.entryId);
         case 'compact': return chatService.compact(params.sessionId, params.customInstructions);
+        case 'listCommands': return chatService.listCommands(params.sessionId, params.workspaceCwd);
+        case 'reloadResources': return chatService.reloadResources?.(params.sessionId);
         // Agent context. Settings → 上下文 renders here too — these routes
         // must stay in step with ipc/index.ts's handleChat, and nothing
         // enforces that, so they are the pair to check first when a page works

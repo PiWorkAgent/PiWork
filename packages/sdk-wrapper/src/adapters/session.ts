@@ -716,6 +716,50 @@ function foldPluginMessages(entries: readonly SessionEntry[], sessionId: string)
   return messages;
 }
 
+/** Text of a pi custom message's content (string or text/image parts). */
+function textOfCustomContent(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .filter((c: any) => c?.type === 'text' && typeof c.text === 'string')
+      .map((c: any) => c.text)
+      .join('');
+  }
+  return '';
+}
+
+/**
+ * Displayed custom messages written by extensions (command output via
+ * `pi.sendMessage` / `ctx.sendMessage`), as system messages. Plugin cards are
+ * folded separately — same entry type, different customType — and
+ * `display: false` messages are TUI-silent, so they stay out of the timeline.
+ */
+function foldExtensionCustomMessages(entries: readonly SessionEntry[], sessionId: string): Message[] {
+  const messages: Message[] = [];
+  for (const entry of entries) {
+    if (entry.type !== 'custom_message') continue;
+    const e = entry as { customType?: string; content?: unknown; display?: unknown };
+    if (e.customType === PLUGIN_MESSAGE_CUSTOM_TYPE) continue;
+    if (e.display !== true) continue;
+    const text = textOfCustomContent(e.content);
+    if (!text) continue;
+
+    const timestamp = entry.timestamp ? new Date(entry.timestamp).toISOString() : new Date().toISOString();
+    messages.push({
+      id: `msg-${sessionId}-custom-${entry.id}`,
+      sessionId,
+      role: 'system',
+      status: 'complete',
+      content: text,
+      blocks: [{ id: `custom-msg-${entry.id}`, type: 'text', content: text }],
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      entryId: entry.id,
+    });
+  }
+  return messages;
+}
+
 // === Conversion: SDK SessionTreeNode → our SessionTreeNode ===
 function extractPreview(entry: any): string | undefined {
   if (entry.type === 'message' && entry.message) {
@@ -1026,8 +1070,15 @@ export function createRealSessionService(): SessionService {
       // jump to the end. Read from the active path: a card posted on a branch
       // the user has left is not part of this conversation any more.
       const pluginMessages = foldPluginMessages(branchEntries, id);
-      if (pluginMessages.length > 0) {
-        messages.push(...pluginMessages);
+      // Extension custom messages share the same transcript: they are custom
+      // entries the message loop skips, so fold them here and interleave by
+      // their own timestamp.
+      const appendedMessages = [
+        ...pluginMessages,
+        ...foldExtensionCustomMessages(branchEntries, id),
+      ];
+      if (appendedMessages.length > 0) {
+        messages.push(...appendedMessages);
         messages.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
       }
 

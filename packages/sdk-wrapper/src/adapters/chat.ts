@@ -1,7 +1,7 @@
 import * as path from 'path';
 import { randomUUID } from 'node:crypto';
 import { statSync, readFileSync, existsSync } from 'node:fs';
-import type { ChatService, SendMessageParams, StreamChunk } from '../services/chat.js';
+import type { ChatService, SendMessageParams, StreamChunk, SessionCommandInfo } from '../services/chat.js';
 import type { Message, AssistantMessage, ToolResultBlock, TokenUsage, AgentContextConfig, AgentContextReloadResult, AgentToolInfo, AppendSegmentInfo, ContextFileInfo, ContextFileScope, PromptFileInfo, GlobalContextFile, GlobalContextInfo, ModelCapabilities, PluginMessageData, PluginMessagePatch } from '@pi/types';
 import { PLUGIN_MESSAGE_CUSTOM_TYPE, SESSION_LEAF_CUSTOM_TYPE } from '@pi/types';
 import { ASK_TOOL_NAME, TODO_TOOL_NAME } from '@pi/types';
@@ -488,6 +488,17 @@ function textOfContent(content: unknown): string {
   return '';
 }
 
+/**
+ * pi parses "/name args" by the first ASCII space. The composer inserts a
+ * non-breaking space after a token picked from the menu, so a selected command
+ * would never reach pi's extension-command dispatch (and templates would lose
+ * their argument split). Normalize only slash-leading prompts: ordinary text
+ * is sent exactly as typed.
+ */
+function normalizeSlashPrompt(text: string): string {
+  return text.startsWith('/') ? text.replace(/\u00A0/g, ' ') : text;
+}
+
 function resolveStoredTurn(manager: SessionManager, entryId: string): StoredTurn | undefined {
   let entry = manager.getEntry(entryId);
   while (entry) {
@@ -655,6 +666,24 @@ export function createRealChatService(
     } catch {
       /* the run is already over; the hook's failure is not the caller's */
     }
+  }
+
+  /**
+   * Retire one cached session so its next prompt reopens the transcript and
+   * rebuilds resources from disk. Refuses while a run is in flight: a rebuilt
+   * AgentSession over the same file would race the live writer.
+   */
+  async function retireCachedSession(sessionId: string, busyMessage: string): Promise<void> {
+    const key = sessionId || 'default';
+    const cached = activeSessions.get(key);
+    if (!cached) return;
+    if (cached.session.isStreaming || cached.session.isCompacting) {
+      throw new Error(busyMessage);
+    }
+    try { cached.unsubscribe(); } catch { /* best-effort */ }
+    await retireSession(cached.session, 'reload');
+    activeSessions.delete(key);
+    staleSessions.delete(key);
   }
 
   // Shared ModelRuntime — picks up built-in models + models from ~/.pi/agent/models.json.
@@ -1459,16 +1488,13 @@ export function createRealChatService(
      * exactly what "clear" promised.
      */
     async resetSession(sessionId: string): Promise<void> {
-      const key = sessionId || 'default';
-      const cached = activeSessions.get(key);
-      if (!cached) return;
-      if (cached.session.isStreaming || cached.session.isCompacting) {
-        throw new Error('会话正在运行，停下来之后再清空');
-      }
-      try { cached.unsubscribe(); } catch { /* best-effort */ }
-      await retireSession(cached.session, 'reload');
-      activeSessions.delete(key);
-      staleSessions.delete(key);
+      return retireCachedSession(sessionId, '会话正在运行，停下来之后再清空');
+    },
+
+    /** pi's /reload: rebuild extensions, skills, prompt templates and context
+     *  files on the next prompt. */
+    async reloadResources(sessionId: string): Promise<void> {
+      return retireCachedSession(sessionId, '会话正在运行，停下来之后再重载');
     },
 
     /** Retire every cached session. Called on app quit so extensions (notably
@@ -1924,6 +1950,14 @@ export function createRealChatService(
               // A retry (or a later turn in the same run) produced a real
               // assistant message; the run is no longer sitting on a failure.
               attemptError = null;
+            } else if (endMsg?.role === 'custom') {
+              // Extension commands report through custom messages. Only
+              // displayed ones belong in the transcript (pi's TUI skips
+              // `display: false`); plugin custom messages have their own card.
+              const text = textOfContent(endMsg.content);
+              if (endMsg.display === true && endMsg.customType !== PLUGIN_MESSAGE_CUSTOM_TYPE && text) {
+                safeChunk({ type: 'custom_message', content: text, customType: endMsg.customType });
+              }
             }
             // Forward usage data from the completed message
             const msgUsage = endMsg?.usage;
@@ -1955,14 +1989,12 @@ export function createRealChatService(
             break;
           }
           case 'agent_end': {
-            // Agent ended (may retry or finalize).
-            //
-            // `attemptError` means the last attempt failed. Do not send
-            // `done` even when willRetry is false: the SDK's post-run loop
-            // may still compact and continue, and a truly terminal failure
-            // is reported by the invoke rejection once `prompt()` settles.
-            // Sending `done` here would settle the renderer as a success
-            // first and hide the failure.
+            // The low-level run ended (may still retry or finalize). Only the
+            // usage readouts are emitted here: `done` is sent once `prompt()`
+            // itself has settled below. Emitting it here settled the renderer
+            // while an extension command or its triggered run was still
+            // finishing, so the settle refetch raced the session-file write and
+            // could read an empty transcript.
             if (!event.willRetry && !attemptError) {
               // Send context usage before done
               try {
@@ -2000,8 +2032,6 @@ export function createRealChatService(
                   },
                 });
               } catch { /* best-effort */ }
-
-              safeChunk({ type: 'done' });
             }
             break;
           }
@@ -2036,7 +2066,36 @@ export function createRealChatService(
         if (turn.pluginMessage) {
           await promptPluginTurn(session, { ...params, content: turn.content, pluginMessage: turn.pluginMessage });
         } else {
-          await session.prompt(turn.content, turn.images?.length ? { images: turn.images } : undefined);
+          // An extension command runs inside prompt() and starts no LLM run.
+          // Report that so the renderer does not promote an empty assistant
+          // bubble; the command's own output arrives as custom_message chunks.
+          let handledLocally = false;
+          await session.prompt(normalizeSlashPrompt(turn.content), {
+            ...(turn.images?.length ? { images: turn.images } : {}),
+            preflightResult: (disposition: 'handled' | 'queued' | 'started') => {
+              if (disposition === 'handled') {
+                handledLocally = true;
+                safeChunk({ type: 'handled' });
+              }
+            },
+          });
+          if (handledLocally) {
+            // prompt() has settled: the command and any run it triggered are
+            // complete and the transcript is on disk. Only now end the stream.
+            safeChunk({ type: 'done' });
+            streamActive = false;
+            return {
+              id: `msg-${Date.now()}-asst`,
+              sessionId: params.sessionId,
+              role: 'assistant',
+              status: 'complete',
+              modelId: params.modelId ?? 'unknown',
+              content: '',
+              blocks: [],
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            } as AssistantMessage;
+          }
         }
 
         // The run has settled and the newest assistant message is still an
@@ -2080,6 +2139,8 @@ export function createRealChatService(
           updatedAt: new Date().toISOString(),
         };
 
+        // prompt() has settled (run + post-run work done); end the stream.
+        safeChunk({ type: 'done' });
         streamActive = false;
         return asstMsg;
       } catch (err) {
@@ -2158,6 +2219,30 @@ export function createRealChatService(
           )
         : manager.appendCustomEntry(PLUGIN_MESSAGE_CUSTOM_TYPE, data);
       return { entryId };
+    },
+
+    /**
+     * The slash commands the session's resources contribute.
+     *
+     * pi's `prompt()` dispatches extension commands and expands prompt
+     * templates; these are exactly the entries its TUI command menu assembles
+     * from the same three public getters. Skills are omitted: the app already
+     * surfaces them as per-message reference chips.
+     */
+    async listCommands(sessionId: string, workspaceCwd?: string): Promise<SessionCommandInfo[]> {
+      const session = await getOrCreateAgentSession(sessionId, workspaceCwd);
+      return [
+        ...session.extensionRunner.getRegisteredCommands().map((command) => ({
+          name: command.invocationName,
+          description: command.description,
+          source: 'extension' as const,
+        })),
+        ...session.promptTemplates.map((template) => ({
+          name: template.name,
+          description: template.description,
+          source: 'prompt' as const,
+        })),
+      ];
     },
 
     /**

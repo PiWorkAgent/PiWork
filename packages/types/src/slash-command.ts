@@ -1,4 +1,4 @@
-export type SlashCommandCategory = 'chat' | 'workspace' | 'file' | 'config' | 'skill' | 'tool' | 'plugin' | 'other';
+export type SlashCommandCategory = 'chat' | 'workspace' | 'file' | 'config' | 'skill' | 'tool' | 'plugin' | 'session' | 'pi' | 'other';
 
 export interface SlashCommand {
   id: string;

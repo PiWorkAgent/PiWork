@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState, useRef, useEffect, DragEvent } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Square, Upload, CornerDownRight, Sparkles, X } from 'lucide-react';
-import { matchesModelSelection } from '@pi/sdk-wrapper';
+import { matchesModelSelection, preferredModelSelection } from '@pi/sdk-wrapper';
 import { cn, isPreviewableInRightPanel } from '@/lib/utils';
 import { streamReducer, initialStreamingState } from '@/lib/stream-reducer';
 import { Button } from '@/components/ui/button';
@@ -11,12 +11,12 @@ import { useSDK } from '@/hooks/use-sdk';
 import { useUIStore } from '@/stores/ui-store';
 import { activateSession } from '@/lib/window-actions';
 import { useComposerStore } from '@/stores/composer-store';
+import { useCommandOutputStore } from '@/stores/command-output-store';
 import { ComposerInput } from './composer-input';
 import { SendButton } from './send-button';
 import { FileUploadButton } from './file-upload-button';
 import { SlashCommandMenu, getVisibleCommands } from './slash-command-menu';
 import { MentionMenu, getVisibleMentionItems } from './mention-menu';
-import { SlashCommandDialog, type SlashCommandDialogData } from './slash-command-dialog';
 import type { MentionItem } from './mention-menu';
 import { AttachmentPreviewBar } from './attachment-preview-bar';
 import { QueueIndicator } from './queue-indicator';
@@ -26,12 +26,14 @@ import { PermissionModeButton } from './permission-mode-button';
 import { VoiceInputButton } from './voice-input-button';
 import { useBuiltinModelsQuery, useVoiceSettingsQuery } from '@/lib/voice/voice-client';
 import { useI18n, type MessageKey } from '@/i18n';
-import { useCommandStore, commandDescription, type RegisteredCommand } from '@/stores/command-store';
+import { useCommandStore, type RegisteredCommand } from '@/stores/command-store';
+import { formatCommandOutputMarkdown, type CommandOutputSection } from '@/lib/command-output';
 import { toast } from '@/stores/toast-store';
 import { usePluginStore } from '@/stores/plugin-store';
 import { canResolveAttachment, isOsFileDrag, pathForFile, resolveAttachment } from '@/lib/os-drop';
-import type { Attachment, ContentBlock, Config, PluginMessageData, SavedAttachment, Skill } from '@pi/types';
+import type { Attachment, ContentBlock, Config, PluginMessageData, SavedAttachment, Skill, ThinkLevel } from '@pi/types';
 import { SKILL_REFERENCE_MARKER } from '@pi/types';
+import { copyText } from '@/lib/auth-client';
 
 /**
  * The steer chord is Ctrl+Enter everywhere except macOS, where the native
@@ -44,6 +46,15 @@ const IS_MAC =
     ?.platform === 'darwin';
 const STEER_SHORTCUT = IS_MAC ? '⌘+Enter' : 'Ctrl+Enter';
 const STEER_GLYPH = IS_MAC ? '⌘↵' : '⌃↵';
+
+/** Thinking levels the app exposes (matches `ThinkLevel`). */
+const THINK_LEVELS: ThinkLevel[] = ['off', 'low', 'medium', 'high'];
+const THINK_LABEL: Record<ThinkLevel, MessageKey> = {
+  off: '不思考',
+  low: '低',
+  medium: '中',
+  high: '高',
+};
 
 interface SendVariables {
   content: string;
@@ -76,13 +87,15 @@ export function Composer() {
   // Command registry: host commands + plugin-contributed commands.
   const registeredCommands = useCommandStore((s) => s.commands);
   const executePluginCommand = usePluginStore((s) => s.executePluginCommand);
+  const appendCommandOutput = useCommandOutputStore((s) => s.appendCommandOutput);
+  const appendCommandEcho = useCommandOutputStore((s) => s.appendCommandEcho);
   const activeSessionId = useUIStore((s) => s.activeSessionId);
   const activeWorkspaceId = useUIStore((s) => s.activeWorkspaceId);
   const connectionStatus = useUIStore((s) => s.connectionStatus);
-  const compactMode = useUIStore((s) => s.compactMode);
   const disabledSkills = useUIStore((s) => s.disabledSkills);
   const setActivePreviewFile = useUIStore((s) => s.setActivePreviewFile);
   const setActiveSession = useUIStore((s) => s.setActiveSession);
+  const openSettings = useUIStore((s) => s.openSettings);
   const sessionBootstrapAttempt = useUIStore((s) => s.sessionBootstrapAttempt);
   const beginSessionBootstrap = useUIStore((s) => s.beginSessionBootstrap);
   const failSessionBootstrap = useUIStore((s) => s.failSessionBootstrap);
@@ -201,7 +214,9 @@ export function Composer() {
   // of onError, preserving the user message in the chat. One per session
   // because a window can have several runs in flight.
   const abortControllersRef = useRef(new Map<string, AbortController>());
-  const [commandDialog, setCommandDialog] = useState<SlashCommandDialogData | null>(null);
+  // Conversations whose newest run was fully handled by an extension command
+  // (no LLM turn). Their settle must not promote an empty assistant message.
+  const handledRunsRef = useRef(new Set<string>());
 
   // Config for model/think level
   const { data: config } = useQuery({
@@ -256,9 +271,22 @@ export function Composer() {
     );
   }, []);
 
+  // pi session commands: extension commands and prompt templates the SDK's
+  // prompt() can execute. Loaded when the `/` menu opens — only that path can
+  // use them (and it avoids building an AgentSession on every conversation).
+  const { data: sessionCommands } = useQuery({
+    queryKey: ['session-commands', activeSessionId],
+    queryFn: () => sdk.chat.listCommands(activeSessionId!, activeWorkspaceId ?? undefined),
+    enabled: !!activeSessionId && showSlashMenu,
+    staleTime: 30_000,
+  });
+
   // The `/` menu is commands plus the enabled skills. Skill entries carry
   // `skillId`; selecting one adds a reference chip instead of inserting a
-  // command token.
+  // command token. They are listed as pi's own `/skill:<name>` so typing
+  // "skill" (or the name) finds them; the chip keeps the reference light
+  // (name + description) instead of expanding the whole SKILL.md like a
+  // typed `/skill:<name>` would.
   type SlashMenuItem = RegisteredCommand & { skillId?: string };
   const slashItems = useMemo<SlashMenuItem[]>(
     () => [
@@ -266,15 +294,27 @@ export function Composer() {
       // fixed command list is short and still one scroll away.
       ...enabledSkills.map((skill) => ({
         id: `skill-${skill.id}`,
-        name: skill.name,
+        name: `/skill:${skill.name}`,
         description: skill.description,
         category: 'skill' as const,
         source: 'skill',
         skillId: skill.id,
       })),
       ...registeredCommands,
+      // Host/plugin commands win a name collision; both are intercepted before
+      // the sent text reaches the session, so listing the duplicate twice
+      // would only ever pick the same one.
+      ...(sessionCommands ?? [])
+        .filter((c) => !registeredCommands.some((r) => r.name === `/${c.name}`))
+        .map((c) => ({
+          id: `session-${c.source}-${c.name}`,
+          name: `/${c.name}`,
+          description: c.description ?? '',
+          category: 'session' as const,
+          source: 'session',
+        })),
     ],
-    [registeredCommands, enabledSkills],
+    [registeredCommands, enabledSkills, sessionCommands],
   );
 
   const handleFilesSelected = useCallback(
@@ -571,11 +611,15 @@ export function Composer() {
   // A failed send compares against it to tell "the turn reached the session"
   // from "it never left": only the latter gets its text handed back.
   const userTurnsBeforeSendRef = useRef(new Map<string, number>());
+  // Send time per conversation, so an echoed extension command keeps its place
+  // ahead of the output it produced.
+  const sendStartedAtRef = useRef(new Map<string, string>());
   const sendMutation = useMutation({
     onMutate: async ({ content, sessionId, attachments, pluginMessage }: SendVariables) => {
       // The conversation is part of the variables, not read again later:
       // `activeSessionId` in the callbacks would point at whichever
       // conversation is on screen when the run finishes.
+      sendStartedAtRef.current.set(sessionId, new Date().toISOString());
       abortControllersRef.current.set(sessionId, new AbortController());
       useComposerStore.getState().setSessionPending(sessionId, true);
       // Cancel outgoing refetches so they don't overwrite our optimistic update
@@ -868,6 +912,36 @@ export function Composer() {
               }
               return old;
             });
+          } else if (chunk.type === 'handled') {
+            // An extension command ran and no LLM turn started. Remember it
+            // per conversation so settle does not promote an empty reply.
+            handledRunsRef.current.add(sessionId);
+          } else if (chunk.type === 'custom_message' && chunk.content) {
+            // Displayed output from an extension command. Show it as a system
+            // message now; the settle refetch replaces this copy with the one
+            // folded from the session file.
+            const id = `live-custom-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+            const now = new Date().toISOString();
+            queryClient.setQueryData(['session', sessionId], (old: any) => {
+              if (!old) return old;
+              return {
+                ...old,
+                messages: [
+                  ...(old.messages || []),
+                  {
+                    id,
+                    sessionId,
+                    role: 'system',
+                    status: 'complete',
+                    content: chunk.content,
+                    blocks: [{ id: `${id}-text`, type: 'text', content: chunk.content }],
+                    createdAt: now,
+                    updatedAt: now,
+                  },
+                ],
+              };
+            });
+            triggerScrollToBottom();
           } else if (chunk.type === 'error') {
             useComposerStore.getState().updateSessionStream(sessionId, {
               streamError: chunk.error || t('发生了未知错误'),
@@ -881,6 +955,32 @@ export function Composer() {
       const { sessionId } = variables;
       const state = useComposerStore.getState();
       const stream = state.streams[sessionId];
+      // A command handled entirely by an extension produced no assistant turn
+      // of its own. An extension that triggered a run still streams a reply —
+      // those blocks must be promoted even though the command was handled.
+      const handled = handledRunsRef.current.delete(sessionId);
+
+      // An extension command is consumed inside pi and never persisted as a
+      // user message, so the optimistic bubble is dropped by the refetch.
+      // Echo it client-side instead — the transcript should still show what
+      // was sent — and remove the optimistic copy now to avoid a duplicate.
+      if (handled) {
+        const sent = typeof variables.content === 'string'
+          ? variables.content.replace(/\u00A0/g, ' ').trim()
+          : '';
+        if (sent.startsWith('/')) {
+          appendCommandEcho(sessionId, sent, sendStartedAtRef.current.get(sessionId));
+        }
+        queryClient.setQueryData(['session', sessionId], (old: any) => {
+          if (!old) return old;
+          return {
+            ...old,
+            messages: (old.messages || []).filter(
+              (m: { id?: string }) => !String(m.id).startsWith('optimistic-'),
+            ),
+          };
+        });
+      }
 
       // Editing state belongs to the visible composer; a background send must
       // not clear a draft the user is editing in another conversation.
@@ -930,14 +1030,19 @@ export function Composer() {
         updatedAt: now,
       };
 
-      queryClient.setQueryData(['session', sessionId], (old: any) => {
-        if (!old) return old;
-        const existing = old.messages || [];
-        // Idempotent: a settle-window refetch may already have promoted this
-        // run under the same id.
-        if (existing.some((m: { id?: string }) => m.id === runId)) return old;
-        return { ...old, messages: [...existing, assistantMsg] };
-      });
+      // Promote when the run produced content: ordinary sends, and extension
+      // commands that triggered a turn. A pure command (no blocks) is left to
+      // the refetch so no empty assistant bubble appears.
+      if (!handled || blocks.length > 0) {
+        queryClient.setQueryData(['session', sessionId], (old: any) => {
+          if (!old) return old;
+          const existing = old.messages || [];
+          // Idempotent: a settle-window refetch may already have promoted this
+          // run under the same id.
+          if (existing.some((m: { id?: string }) => m.id === runId)) return old;
+          return { ...old, messages: [...existing, assistantMsg] };
+        });
+      }
 
       // Release the live blocks now that the promoted message is in the cache.
       // This timer is queued after React Query scheduled its observer notify,
@@ -966,11 +1071,47 @@ export function Composer() {
       // any such transient duplication with exactly what was persisted. It
       // also makes entry ids and version controls real without waiting for
       // the next conversation switch.
-      void queryClient.invalidateQueries({ queryKey: ['session', sessionId] });
+      //
+      // A read that was already in flight when this conversation opened can
+      // resolve *after* the updates above and restore the pre-run snapshot
+      // (the empty session a brand-new conversation starts from). Cancel it
+      // before reading, so the disk read is the one that lands. Handled
+      // commands read once more after that: they may have just created the
+      // session file, and a slow writer must not leave the transcript stale.
+      void (async () => {
+        try {
+          if (!handled) {
+            await queryClient.cancelQueries({ queryKey: ['session', sessionId] });
+            await queryClient.invalidateQueries({ queryKey: ['session', sessionId] });
+            return;
+          }
+          // A handled command may be creating this conversation's session file
+          // as it finishes, and a refetch can land before that write is
+          // readable. Read the session directly (bypassing the cache) until it
+          // returns the persisted transcript, then put that in the cache —
+          // independent of fetch ordering.
+          for (let attempt = 0; attempt < 6; attempt++) {
+            const data = await sdk.session.get(sessionId);
+            if (data?.messages?.length) {
+              await queryClient.cancelQueries({ queryKey: ['session', sessionId] });
+              queryClient.setQueryData(['session', sessionId], data);
+              return;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 250));
+          }
+          // A brand-new conversation has no session file yet (pi only writes
+          // one once a user or assistant turn exists), so there is nothing to
+          // read and a refetch would only wipe what the command just showed.
+          // Keep the transient output that is already in the cache.
+        } catch {
+          /* a failed refresh is not a failed send */
+        }
+      })();
 
       // A run that finished while you were looking elsewhere should announce
-      // itself; the session list's spinner disappears at the same moment.
-      if (sessionId !== useUIStore.getState().activeSessionId) {
+      // itself; the session list's spinner disappears at the same moment. A
+      // handled command is muted output, not a finished reply.
+      if (!handled && sessionId !== useUIStore.getState().activeSessionId) {
         toast(t('后台会话已完成'));
       }
 
@@ -1006,6 +1147,7 @@ export function Composer() {
     },
     onError: async (error: Error, variables) => {
       const { sessionId, content, attachments, pluginMessage, replayTurn, branchFrom } = variables;
+      if (sessionId) handledRunsRef.current.delete(sessionId);
       const store = useComposerStore.getState();
       if (sessionId) {
         // User-initiated cancel via Stop: end the run without an error banner.
@@ -1056,11 +1198,31 @@ export function Composer() {
       const { sessionId, attachments } = variables;
       for (const att of attachments) resolvedAttachmentsRef.current.delete(att.id);
       if (sessionId) {
+        handledRunsRef.current.delete(sessionId);
+        sendStartedAtRef.current.delete(sessionId);
         useComposerStore.getState().setSessionPending(sessionId, false);
         abortControllersRef.current.delete(sessionId);
       }
     },
   });
+
+  /**
+   * Write a host command's result into the conversation.
+   *
+   * Client-side, like the /compact acknowledgement: it must render in the
+   * timeline but never reach the model (and pi writes no session file before
+   * the first turn, so a display-only entry could not persist for a new chat).
+   */
+  const emitCommandOutput = useCallback(
+    (sections: CommandOutputSection[]) => {
+      if (!activeSessionId) return;
+      const markdown = formatCommandOutputMarkdown(sections);
+      if (!markdown) return;
+      appendCommandOutput(activeSessionId, markdown);
+      triggerScrollToBottom();
+    },
+    [activeSessionId, appendCommandOutput, triggerScrollToBottom],
+  );
 
   /** Handle registry slash commands locally without sending to LLM */
   const handleSlashCommand = useCallback(
@@ -1080,24 +1242,112 @@ export function Composer() {
         return true;
       }
 
-      const now = new Date().toISOString();
+      // ── pi built-in interactive commands, mapped to desktop actions ──
+      const args = trimmed.slice(cmdName.length).trim();
 
-      if (cmdName === '/help') {
-        const helpSections: Array<{ title: string; items: Array<{ name: string; desc: string }> }> = [
+      if (cmdName === '/settings') {
+        openSettings();
+        return true;
+      }
+      if (cmdName === '/login' || cmdName === '/logout') {
+        openSettings('models');
+        return true;
+      }
+      if (cmdName === '/new') {
+        if (!activeWorkspaceId) return false;
+        sdk.session.create(activeWorkspaceId).then((session) => {
+          queryClient.invalidateQueries({ queryKey: ['sessions'] });
+          queryClient.invalidateQueries({ queryKey: ['workspaces'] });
+          void activateSession(session.id);
+        });
+        return true;
+      }
+      if (cmdName === '/thinking') {
+        const level = args.toLowerCase();
+        if (!level) {
+          emitCommandOutput([
+            {
+              title: t('可选等级'),
+              items: THINK_LEVELS.map((l) => ({
+                name: l,
+                desc: `${t(THINK_LABEL[l])}${l === config?.defaultThinkLevel ? ` ${t('（当前）')}` : ''}`,
+              })),
+            },
+          ]);
+          return true;
+        }
+        if (!(THINK_LEVELS as string[]).includes(level)) {
+          emitCommandOutput([
+            {
+              title: t('可选等级'),
+              items: THINK_LEVELS.map((l) => ({ name: l, desc: t(THINK_LABEL[l]) })),
+            },
+          ]);
+          return true;
+        }
+        updateConfigMut.mutate({ defaultThinkLevel: level as ThinkLevel });
+        emitCommandOutput([
           {
-            title: t('可用命令'),
-            items: registeredCommands.map((c: RegisteredCommand) => ({
-              name: c.name,
-              desc: commandDescription(c, t),
-            })),
+            title: t('当前'),
+            items: [{ name: level, desc: t(THINK_LABEL[level as ThinkLevel]) }],
+          },
+        ]);
+        return true;
+      }
+      if (cmdName === '/name') {
+        const cached = queryClient.getQueryData<{ title?: string }>(['session', activeSessionId]);
+        if (!args) {
+          emitCommandOutput([
+            { title: t('当前'), items: [{ name: cached?.title || t('未命名') }] },
+          ]);
+          return true;
+        }
+        if (activeSessionId) {
+          void sdk.session
+            .updateTitle(activeSessionId, args)
+            .then(() => {
+              void queryClient.invalidateQueries({ queryKey: ['sessions'] });
+              void queryClient.invalidateQueries({ queryKey: ['session', activeSessionId] });
+              emitCommandOutput([{ title: t('名称'), items: [{ name: args }] }]);
+            })
+            .catch((err: unknown) => {
+              toast(err instanceof Error ? err.message : t('重命名当前会话'));
+            });
+        }
+        return true;
+      }
+      if (cmdName === '/session') {
+        const cached = queryClient.getQueryData<{ title?: string; messages?: unknown[] }>([
+          'session',
+          activeSessionId,
+        ]);
+        emitCommandOutput([
+          {
+            title: t('基本信息'),
+            items: [
+              { name: t('名称'), desc: cached?.title || t('未命名') },
+              { name: 'ID', desc: activeSessionId ?? '' },
+              { name: t('工作区'), desc: activeWorkspaceId ?? t('无') },
+              { name: t('消息数'), desc: String(cached?.messages?.length ?? 0) },
+            ],
           },
           {
-            title: t('技能'),
-            items: enabledSkills.map((s) => ({
-              name: s.name,
-              desc: s.description,
-            })),
+            title: t('模型与思考'),
+            items: [
+              { name: t('模型'), desc: config?.defaultModelId ?? t('未设置') },
+              {
+                name: t('思考等级'),
+                desc: config?.defaultThinkLevel
+                  ? t(THINK_LABEL[config.defaultThinkLevel])
+                  : t('未设置'),
+              },
+            ],
           },
+        ]);
+        return true;
+      }
+      if (cmdName === '/hotkeys') {
+        emitCommandOutput([
           {
             title: t('键盘快捷键'),
             items: [
@@ -1108,67 +1358,79 @@ export function Composer() {
               { name: '@', desc: t('提及文件、工作区或会话') },
             ],
           },
-          {
-            title: t('能力'),
-            items: [
-              { name: t('文件'), desc: t('读取、写入和编辑工作区里的文件') },
-              { name: 'Shell', desc: t('用 bash 工具执行 shell 命令') },
-              { name: t('搜索'), desc: t('用正则和 glob 模式搜索代码库') },
-              { name: 'Office', desc: t('创建和编辑 Office 文档（.docx、.xlsx、.pptx）') },
-              { name: t('附件'), desc: t('附加图片和文件供 AI 分析') },
-            ],
-          },
-        ];
-        setCommandDialog({ title: 'PiWork', subtitle: t('你的 AI 编程助手'), sections: helpSections });
+        ]);
+        return true;
+      }
+      if (cmdName === '/copy') {
+        const cached = queryClient.getQueryData<{
+          messages?: { role?: string; content?: string }[];
+        }>(['session', activeSessionId]);
+        const last = [...(cached?.messages ?? [])]
+          .reverse()
+          .find((m) => m.role === 'assistant' && typeof m.content === 'string' && m.content.trim() !== '');
+        if (!last?.content) {
+          toast(t('没有可复制的回复'));
+          return true;
+        }
+        void copyText(last.content)
+          .then(() => toast(t('已复制')))
+          .catch(() => toast(t('复制失败')));
+        return true;
+      }
+      if (cmdName === '/reload') {
+        if (!activeSessionId) return false;
+        void sdk.chat
+          .reloadResources?.(activeSessionId)
+          .then(() => {
+            void queryClient.invalidateQueries({ queryKey: ['skills'] });
+            void queryClient.invalidateQueries({ queryKey: ['session-commands'] });
+            void queryClient.invalidateQueries({ queryKey: ['config'] });
+            emitCommandOutput([
+              { title: t('已重载'), items: [{ name: t('扩展、技能、模板与上下文') }] },
+            ]);
+          })
+          .catch((err: unknown) => {
+            emitCommandOutput([
+              { title: t('重载失败'), items: [{ name: err instanceof Error ? err.message : String(err) }] },
+            ]);
+          });
         return true;
       }
 
-      if (cmdName === '/clear') {
-        if (!activeWorkspaceId) return false;
-        // Create a new session and switch to it
-        sdk.session.create(activeWorkspaceId).then((session) => {
-          queryClient.invalidateQueries({ queryKey: ['sessions'] });
-          queryClient.invalidateQueries({ queryKey: ['workspaces'] });
-          void activateSession(session.id);
-        });
-        return true;
-      }
-
-      if (cmdName === '/config') {
-        const thinkLabel: Record<string, MessageKey> = {
-          off: '不思考',
-          low: '低',
-          medium: '中',
-          high: '高',
-        };
-        const skills = enabledSkills.map((s) => s.name).join(', ') || t('无');
-        const configSections: Array<{ title: string; items: Array<{ name: string; desc: string }> }> = [
-          {
-            title: t('当前配置'),
-            items: [
-              { name: t('模型名称'), desc: config?.defaultModelId ?? t('未设置') },
-              {
-                name: t('思考等级'),
-                desc: config?.defaultThinkLevel
-                  ? t(thinkLabel[config.defaultThinkLevel] ?? '中')
-                  : t('未设置'),
-              },
-              { name: t('技能'), desc: skills },
-              { name: t('紧凑模式'), desc: compactMode ? t('开') : t('关') },
-              { name: t('工作区'), desc: activeWorkspaceId ?? t('无') },
-            ],
-          },
-        ];
-        setCommandDialog({
-          title: t('配置'),
-          subtitle: t('当前会话设置'),
-          sections: configSections,
-        });
-        return true;
-      }
+      const now = new Date().toISOString();
 
       if (cmdName === '/model') {
         const currentModelId = config?.defaultModelId ?? t('未设置');
+        // "/model <id|provider/id>" switches; bare "/model" lists.
+        if (args) {
+          const list = availableModels ?? [];
+          const needle = args.toLowerCase();
+          const match =
+            list.find((m) => matchesModelSelection(args, m)) ??
+            list.find((m) => m.id.toLowerCase() === needle) ??
+            list.find((m) => `${m.providerName}/${m.id}`.toLowerCase() === needle) ??
+            list.find(
+              (m) =>
+                m.id.toLowerCase().includes(needle) || m.name.toLowerCase().includes(needle),
+            );
+          if (!match) {
+            emitCommandOutput([
+              {
+                title: t('未找到匹配的模型'),
+                items: list.slice(0, 12).map((m) => ({ name: m.name, desc: m.id })),
+              },
+            ]);
+            return true;
+          }
+          updateConfigMut.mutate({ defaultModelId: preferredModelSelection(list, match) });
+          emitCommandOutput([
+            {
+              title: t('已切换'),
+              items: [{ name: match.name, desc: `${match.providerName} · ${match.id}` }],
+            },
+          ]);
+          return true;
+        }
         // One section per provider: with built-in sign-in the list can span
         // many providers and a single flat block stops being readable.
         const modelSections: Array<{ title: string; items: Array<{ name: string; desc: string }> }> = [];
@@ -1189,11 +1451,7 @@ export function Composer() {
           });
         }
         modelSections.push({ title: t('当前'), items: [{ name: currentModelId, desc: '' }] });
-        setCommandDialog({
-          title: t('模型'),
-          subtitle: t('选择会话使用的模型'),
-          sections: modelSections,
-        });
+        emitCommandOutput(modelSections);
         return true;
       }
 
@@ -1237,8 +1495,9 @@ export function Composer() {
       activeWorkspaceId,
       config,
       availableModels,
-      enabledSkills,
-      compactMode,
+      emitCommandOutput,
+      openSettings,
+      updateConfigMut,
       queryClient,
       setActiveSession,
       triggerScrollToBottom,
@@ -1323,7 +1582,22 @@ export function Composer() {
       return;
     }
 
-    // Intercept built-in slash commands before sending to LLM
+    // Intercept built-in slash commands before sending to LLM. Echo the typed
+    // command as an outgoing message first, like /compact does, so the
+    // conversation reads as "sent a command, got its output" rather than
+    // output appearing from nowhere. Session-switching commands (/clear,
+    // /new) are excluded — the conversation they would echo into is about to
+    // be replaced.
+    if (
+      activeSessionId &&
+      trimmed.startsWith('/') &&
+      trimmed.split(/\s+/)[0] !== '/new' &&
+      registeredCommands.some(
+        (c) => c.source === 'host' && c.name === trimmed.split(/\s+/)[0],
+      )
+    ) {
+      appendCommandEcho(activeSessionId, trimmed);
+    }
     const slashHandled = handleSlashCommand(value);
     if (slashHandled) {
       setValue('');
@@ -1340,7 +1614,7 @@ export function Composer() {
     sendMutation.mutate({ content: value, sessionId: activeSessionId, attachments, skills });
     setValue('');
     clearAttachments();
-  }, [value, activeSessionId, activePending, setValue, handleSlashCommand, sdk, queryClient, triggerScrollToBottom, pendingAttachments]);
+  }, [value, activeSessionId, activePending, setValue, handleSlashCommand, sdk, queryClient, triggerScrollToBottom, pendingAttachments, appendCommandEcho, registeredCommands]);
 
   // Read at call time: transcription takes seconds, and the user may start a
   // stream or switch conversations while it is in flight.
@@ -1537,7 +1811,9 @@ export function Composer() {
 
       // cmd.name already includes the / prefix (e.g. "/help")
       const tokenText = cmd.name;
-      const withoutSlash = value.replace(/\/(\w*)$/, '');
+      // Commands may contain `-`/`:` (extension commands, prompt templates),
+      // so strip everything after the slash, not just word characters.
+      const withoutSlash = value.replace(/\/([^\s]*)$/, '');
       setValue(`${withoutSlash}${tokenText}\u00A0`);
       pendingTokenInsert.current = { text: tokenText, type: 'slash' };
       setShowSlashMenu(false);
@@ -1810,9 +2086,6 @@ export function Composer() {
         )}
         </div>
       </div>
-
-      {/* Slash command dialog (/help, /config, /model) */}
-      <SlashCommandDialog data={commandDialog} onClose={() => setCommandDialog(null)} />
     </div>
   );
 }
