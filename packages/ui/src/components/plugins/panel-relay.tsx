@@ -17,7 +17,10 @@ const THEME_VARS = [
   '--background', '--foreground', '--card', '--card-foreground',
   '--primary', '--primary-foreground', '--secondary', '--secondary-foreground',
   '--muted', '--muted-foreground', '--accent', '--accent-foreground',
-  '--border', '--input', '--ring', '--radius', '--font-sans',
+  '--border', '--input', '--ring', '--radius', '--font-sans', '--font-mono',
+  // CodeMirror syntax palette used by the editor plugin's in-page editor.
+  '--cm-keyword', '--cm-string', '--cm-comment', '--cm-number', '--cm-function',
+  '--cm-type', '--cm-operator', '--cm-name', '--cm-heading', '--cm-link', '--cm-invalid',
 ];
 
 function collectThemeTokens(): Record<string, string> {

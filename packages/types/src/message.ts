@@ -17,6 +17,8 @@ export interface ContentBlock {
   args?: Record<string, unknown>;
   result?: string;
   isError?: boolean;
+  /** Tool-specific render data (e.g. the diff an `edit` call produced). */
+  details?: ToolResultDetails;
   // Image/file specific
   mimeType?: string;
   data?: string;
@@ -48,6 +50,24 @@ export interface ToolCallBlock extends ContentBlock {
   toolName: string;
   args: Record<string, unknown>;
   durationMs?: number;
+}
+
+/**
+ * Tool-specific payload the host can render beyond the text result.
+ *
+ * pi's built-in `edit` tool returns `{ diff, patch, firstChangedLine }` in its
+ * result `details`; the wrapper used to drop everything but a plugin card, so
+ * the transcript could only say "Successfully replaced …" with no way to see
+ * what actually changed. These fields are display data, not an input to the
+ * agent, so they may be absent for any tool that doesn't produce them.
+ */
+export interface ToolResultDetails {
+  /** Display-oriented, line-numbered diff (the shape pi's edit tool emits). */
+  diff?: string;
+  /** Standard unified patch, suitable for applying or reverting. */
+  patch?: string;
+  /** First changed line in the new file (1-based), for editor navigation. */
+  firstChangedLine?: number;
 }
 
 export interface ToolResultBlock extends ContentBlock {

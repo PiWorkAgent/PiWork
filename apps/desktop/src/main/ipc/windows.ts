@@ -144,4 +144,14 @@ export function registerWindowIpcHandlers(windows: WindowRegistry): void {
     windows.resolveUiCommand(ctx.windowId, payload);
     return { ok: true };
   });
+
+  // The renderer's answer to "may this window close?" — the quit / red-button
+  // path asks it because only the renderer knows which plugin tabs are open
+  // and whether their backends hold unsaved buffers.
+  ipcMain.handle('pi:app:confirm-close-reply', (event, payload: unknown) => {
+    const ctx = hostWindowOf(event);
+    if (!ctx) return { ok: false, error: 'untrusted sender' };
+    windows.resolveCloseConfirm(ctx.windowId, payload);
+    return { ok: true };
+  });
 }

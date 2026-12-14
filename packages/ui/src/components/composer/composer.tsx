@@ -2,13 +2,13 @@ import { useCallback, useMemo, useState, useRef, useEffect, DragEvent } from 're
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Square, Upload, CornerDownRight, Sparkles, X } from 'lucide-react';
 import { matchesModelSelection, preferredModelSelection } from '@pi/sdk-wrapper';
-import { cn, isPreviewableInRightPanel } from '@/lib/utils';
+import { cn } from '@/lib/utils';
 import { streamReducer, initialStreamingState } from '@/lib/stream-reducer';
 import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useSDK } from '@/hooks/use-sdk';
-import { useUIStore } from '@/stores/ui-store';
+import { openFileInWorkspace, useUIStore } from '@/stores/ui-store';
 import { activateSession } from '@/lib/window-actions';
 import { useComposerStore } from '@/stores/composer-store';
 import { useCommandOutputStore } from '@/stores/command-output-store';
@@ -1136,8 +1136,11 @@ export function Composer() {
         sessionId === useUIStore.getState().activeSessionId
       ) {
         const lastFile = fileBlocks[fileBlocks.length - 1];
-        if (lastFile.workspacePath && isPreviewableInRightPanel(lastFile.workspacePath)) {
-          setActivePreviewFile(lastFile.workspacePath);
+        if (lastFile.workspacePath) {
+          // Same resolver as a click; no system-app fallback for a background
+          // auto-open (hijacking the OS window would be worse than doing
+          // nothing).
+          void openFileInWorkspace(lastFile.workspacePath, { fallbackToSystem: false });
         }
       }
 

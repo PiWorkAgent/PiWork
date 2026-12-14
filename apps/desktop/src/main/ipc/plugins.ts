@@ -254,6 +254,12 @@ export function registerPluginIpcHandlers(
     return system.setEnabled(pluginId, payload.enabled);
   });
 
+  // 恢复默认插件: re-seed the bundled first-party copy the user uninstalled
+  // (or just enable it when it is still on disk). `pluginId` omitted = all.
+  ipcMain.handle('pi:plugin:restore-default', async (_event, payload?: { pluginId?: string }) => {
+    return system.restoreDefault(payload?.pluginId);
+  });
+
   // ── Extensions (tools / preview routing) ──
   // ── Context providers (pre-send hook) ──
   ipcMain.handle('pi:plugin:collect-context', async (_event, payload: { message?: string }) => {
@@ -289,6 +295,27 @@ export function registerPluginIpcHandlers(
     if (!path) return { panelId: null };
     return { panelId: system.findPreviewHandler(path) };
   });
+
+  // Text-file editor routing (protocol 11). The renderer asks before opening a
+  // text file; null means "no editor plugin" and the caller falls back.
+  ipcMain.handle('pi:plugin:find-editor', (_event, payload: { path?: string }) => {
+    const path = payload?.path;
+    if (!path) return { panelId: null };
+    const handler = system.findEditorHandler(path);
+    return handler
+      ? { panelId: handler.panelId, pluginId: handler.pluginId, editorId: handler.editorId }
+      : { panelId: null };
+  });
+
+  // A tab is about to close; a plugin backend may veto (unsaved buffer).
+  ipcMain.handle(
+    'pi:plugin:request-close',
+    async (_event, payload: { pluginId?: string; panelId?: string; tabId?: string }) => {
+      const { pluginId, panelId, tabId } = payload ?? {};
+      if (!pluginId || !panelId || !tabId) return { allow: true };
+      return { allow: await system.requestPanelClose(pluginId, panelId, tabId) };
+    },
+  );
 
   // OS files dropped on a plugin PANEL BODY (a native view): the shell renderer
   // never sees that event, so the view's preload resolves the paths and sends

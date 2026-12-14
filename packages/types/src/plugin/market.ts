@@ -103,6 +103,16 @@ export const PERMISSION_META: PermissionMeta[] = [
   { key: 'clipboard', label: '剪贴板', description: '读写系统剪贴板' },
   { key: 'browser', label: '浏览器控制', description: '驱动宿主浏览器自动化能力' },
   { key: 'network', label: '网络访问', description: '出站网络请求(按域名限定)' },
+  {
+    key: 'workspace.files',
+    label: '工作区文件',
+    description: '读写当前工作区内的文件（不能越出工作区根目录）',
+  },
+  {
+    key: 'workspace.changes',
+    label: '改动记录',
+    description: '读取本次会话的 agent 改动与 git 工作区改动，并可回退一次 agent 修改',
+  },
   { key: 'secrets', label: '凭据保管箱', description: '读取指定命名空间的凭据(系统钥匙串加密)' },
 ];
 

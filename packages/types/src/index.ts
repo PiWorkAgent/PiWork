@@ -1,4 +1,6 @@
 export * from './message.js';
+export * from './checkpoint.js';
+export * from './files.js';
 export * from './session.js';
 export * from './workspace.js';
 export * from './attachment.js';

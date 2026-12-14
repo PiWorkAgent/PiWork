@@ -189,6 +189,27 @@ export interface PluginShutdownMessage {
   type: 'shutdown';
 }
 
+/**
+ * Main → backend: a host tab is about to close. The backend may veto (e.g. an
+ * editor holding an unsaved buffer). No handler, or no live backend, means
+ * allow — the host never traps a user behind a dead plugin.
+ */
+export interface PluginPanelBeforeCloseMessage {
+  type: 'panel-before-close';
+  requestId: string;
+  panelId: string;
+  tabId: string;
+  timeoutMs: number;
+}
+
+/** Backend → main: verdict for a panel-before-close request. */
+export interface PluginPanelBeforeCloseResultMessage {
+  type: 'panel-before-close-result';
+  requestId: string;
+  allow: boolean;
+  reason?: string;
+}
+
 export type HostToPluginMessage =
   | PluginInitMessage
   | PluginUiPortMessage
@@ -199,6 +220,7 @@ export type HostToPluginMessage =
   | PluginHostEventMessage
   | PluginCardEventMessage
   | PluginMessageActionMessage
+  | PluginPanelBeforeCloseMessage
   | PluginShutdownMessage;
 
 export type PluginToHostMessage =
@@ -207,6 +229,7 @@ export type PluginToHostMessage =
   | PluginCommandResultMessage
   | PluginToolResultMessage
   | PluginContextResultMessage
+  | PluginPanelBeforeCloseResultMessage
   | PluginLogMessage;
 
 // ── Data plane (backend ↔ plugin UI, over the MessagePort pair) ──
@@ -271,6 +294,28 @@ export type CapabilityMethod =
   | 'panel.focusTab'
   /** Close one of this plugin's own panels (the counterpart of panel.open). */
   | 'panel.close'
+  /** Pin/release one tab's keep-alive (an unsaved editor buffer). */
+  | 'panel.setTabState'
+  /** Workspace-scoped file IO (protocol 11): refuses paths outside the root. */
+  | 'workspace.file.read'
+  | 'workspace.file.write'
+  | 'workspace.file.stat'
+  | 'workspace.file.delete'
+  /**
+   * Conversation review data (protocol 13): the agent's edit/write history
+   * grouped per file, which calls can still be reverted, the workspace's
+   * working-tree diff, and the revert call itself. A plugin that owns the
+   * review surface renders these; permission `workspace.changes`.
+   */
+  | 'changes.agent'
+  | 'changes.checkpoints'
+  | 'changes.git'
+  | 'changes.revert'
+  /** Managed child processes (protocol 12) declared in contributes.processes. */
+  | 'subprocess.spawn'
+  | 'subprocess.write'
+  | 'subprocess.kill'
+  | 'subprocess.list'
   | 'filesystem.read'
   | 'filesystem.write'
   /** Remove a file. Same mtime conflict check as write. */
@@ -335,3 +380,139 @@ export type CapabilityMethod =
    */
   | 'voice.speak'
   | 'voice.stop';
+
+/** `workspace.file.read` params/result (protocol 11). */
+export interface WorkspaceFileReadParams {
+  workspaceId: string;
+  /** Absolute, or relative to the workspace root. */
+  path: string;
+  maxBytes?: number;
+}
+
+export interface WorkspaceFileReadResult {
+  path: string;
+  content: string;
+  encoding: 'utf-8' | 'base64';
+  size: number;
+  mtime: number;
+  language?: string;
+  mimeType?: string;
+  eol?: 'LF' | 'CRLF';
+  binary: boolean;
+}
+
+export interface WorkspaceFileWriteParams {
+  workspaceId: string;
+  path: string;
+  content: string;
+  /** Omit for an unconditional write; otherwise a stale mtime is a conflict. */
+  expectedMtime?: number;
+  source?: 'editor' | 'plugin' | 'rename';
+}
+
+export interface WorkspaceFileWriteResult {
+  path: string;
+  size: number;
+  mtime: number;
+  created: boolean;
+}
+
+export interface WorkspaceFileStatParams {
+  workspaceId: string;
+  path: string;
+}
+
+export interface WorkspaceFileStatResult {
+  path: string;
+  size: number;
+  mtime: number;
+  isFile: boolean;
+  isDirectory: boolean;
+  language?: string;
+  mimeType?: string;
+}
+
+export interface WorkspaceFileDeleteParams {
+  workspaceId: string;
+  path: string;
+  expectedMtime?: number;
+}
+
+export interface WorkspaceFileDeleteResult {
+  path: string;
+  deleted: boolean;
+  reason?: 'not-found';
+}
+
+/** Host → plugin event: a workspace file changed (protocol 11). */
+export interface FileChangedEvent {
+  /** Absolute workspace root, or null when it could not be resolved. */
+  workspaceId: string | null;
+  path: string;
+  kind: 'create' | 'change' | 'delete' | 'rename';
+  oldPath?: string;
+  source: 'agent' | 'checkpoint' | 'revert' | 'rename' | 'editor' | 'plugin' | 'external';
+  mtime?: number;
+  size?: number;
+  /** Monotonic host sequence for ordering. */
+  seq?: number;
+}
+
+/** `subprocess.*` payloads (protocol 12). */
+export interface SubprocessSpawnParams {
+  processId: string;
+  workspaceId?: string;
+}
+
+export interface SubprocessSpawnResult {
+  sessionId: string;
+  pid: number;
+  command: string;
+}
+
+export interface SubprocessWriteParams {
+  sessionId: string;
+  dataB64: string;
+}
+
+export interface SubprocessWriteResult {
+  bytes: number;
+}
+
+export interface SubprocessKillParams {
+  sessionId: string;
+  signal?: 'SIGTERM' | 'SIGKILL';
+}
+
+export interface SubprocessSessionInfo {
+  sessionId: string;
+  processId: string;
+  pid: number;
+  workspaceId?: string;
+}
+
+export interface SubprocessListResult {
+  sessions: SubprocessSessionInfo[];
+}
+
+export interface SubprocessOutputEvent {
+  sessionId: string;
+  seq: number;
+  dataB64: string;
+}
+
+export interface SubprocessExitEvent {
+  sessionId: string;
+  code: number | null;
+  signal: string | null;
+}
+
+export type PanelTabKeepAlive = 'always' | 'lru' | 'never';
+
+/** `panel.setTabState`: pin or release one tab (protocol 11). */
+export interface PanelSetTabStateParams {
+  panelId: string;
+  tabId: string;
+  /** null clears the override. */
+  keepAlive: PanelTabKeepAlive | null;
+}

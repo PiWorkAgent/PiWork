@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>编辑器</title>
+  </head>
+  <body>
+    <div id="root">
+      <header>
+        <span id="name">编辑器</span>
+        <span id="dirty" title="未保存的更改"></span>
+        <span class="spacer"></span>
+        <button id="reload" type="button">重新加载</button>
+        <button id="save" type="button" disabled>保存</button>
+        <button id="changes" type="button" title="查看本次改动与 Git 工作区">改动</button>
+      </header>
+      <div id="banner" hidden>
+        <span id="banner-text"></span>
+        <button id="banner-reload" type="button">重新加载</button>
+        <button id="banner-overwrite" type="button">仍然覆盖</button>
+      </div>
+      <div id="editor"></div>
+      <footer><span id="status">行 1，列 1</span><span id="lsp"></span></footer>
+    </div>
+    <script type="module" src="/src/ui/main.ts"></script>
+  </body>
+</html>

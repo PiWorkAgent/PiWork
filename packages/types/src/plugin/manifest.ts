@@ -213,6 +213,52 @@ export interface FilePreviewContribution {
   match: string[];
 }
 
+/**
+ * A panel that can open text files for editing. The host routes an
+ * "open this file" request to the lowest-priority enabled contributor, the
+ * same way `filePreview` claims a document; a plugin without this
+ * contribution never becomes the editor.
+ */
+export interface EditorContribution {
+  /** Unique within the plugin; reported by the router. */
+  id: string;
+  /**
+   * Panel id from `contributes.panels`. The router only accepts a panel that
+   * is `multiInstance: true`, `region: "right"` and `scope: "global"` — an
+   * editor must survive conversation switches and keep one tab per file.
+   */
+  panel: string;
+  /** Lower-case extensions without the dot, or "*" for any text file. */
+  match: string[];
+  /** Lower wins when several plugins claim the same extension. Default 100. */
+  priority?: number;
+}
+
+/**
+ * A child process the plugin may ask the host to supervise (protocol 12).
+ *
+ * The host only spawns entries declared here: no arbitrary command, no shell,
+ * no caller-supplied args. `node` runs a plugin-relative entry on
+ * Electron-as-Node; `system` runs a binary found on PATH (rust-analyzer,
+ * gopls, jdtls); `binary` is reserved for downloaded artifacts (not yet
+ * implemented).
+ */
+export interface ProcessContribution {
+  id: string;
+  title?: string;
+  command: 'node' | 'system' | 'binary';
+  /** `node`: entry file relative to the plugin root. */
+  entry?: string;
+  /** `system`: executable name resolved on PATH. */
+  executable?: string;
+  args?: string[];
+  /** `workspace` runs in the requesting workspace; default is the plugin root. */
+  cwd?: 'workspace';
+  env?: Record<string, string>;
+  /** Concurrent sessions per plugin. Default 2. */
+  maxInstances?: number;
+}
+
 export interface SkillContribution {
   /** Path relative to the plugin root pointing at a SKILL.md folder or file. */
   path: string;
@@ -234,6 +280,8 @@ export interface PluginContributions {
   messageRenderers?: MessageRendererContribution[];
   contextProviders?: ContextProviderContribution[];
   filePreview?: FilePreviewContribution[];
+  editors?: EditorContribution[];
+  processes?: ProcessContribution[];
   skills?: SkillContribution[];
   settings?: SettingsContribution[];
 }
@@ -271,6 +319,24 @@ export type PluginPermission = string;
  * is opened to outside authors.
  *
  * History:
+ *
+ * 13 — added the `changes.*` capabilities: `changes.agent` (the current
+ *     conversation's edit/write history, grouped per file), `changes.checkpoints`
+ *     (which of those calls can still be reverted), `changes.git` (the
+ *     workspace's working-tree diff) and `changes.revert` (undo one agent
+ *     edit). Permission: `workspace.changes`. This is what lets a plugin own
+ *     the review surface instead of the host. Purely additive; floor stays 3.
+ *
+ * 12 — added `contributes.processes` and the `subprocess.*` capabilities: a
+ *     plugin can ask the host to supervise a manifest-declared child process
+ *     (a language server), with stdout/stderr/exit relayed as host events.
+ *     Purely additive; floor stays 3.
+ *
+ * 11 — added `contributes.editors`, the workspace-scoped file capabilities
+ *     (`workspace.file.read/write/stat/delete`), the `file.changed` host
+ *     event, `panel.beforeClose` (a plugin can veto a tab close), the
+ *     `panel.setTabState` capability and `app.info.features`. Purely
+ *     additive; floor stays 3.
  *
  * 10 — added the `agent.turnEnd` host event: every backend is told when an
  *     agent run has settled (completed, aborted or error), with
@@ -325,7 +391,7 @@ export type PluginPermission = string;
  *     A manifest still declaring `selectionActions` is now rejected rather than
  *     silently ignored — see the `apiVersion` note on PluginManifest.
  */
-export const PLUGIN_PROTOCOL_VERSION = 10;
+export const PLUGIN_PROTOCOL_VERSION = 13;
 
 /**
  * The OLDEST protocol version this build still loads — the lower bound of the

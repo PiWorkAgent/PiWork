@@ -23,6 +23,9 @@ import { useI18n } from '@/i18n';
 import { PermissionRequestCard } from './permission-request-card';
 import { AskCard } from './ask-card';
 import { TodoCard } from './todo-card';
+import { DiffView } from './diff-view';
+import { countDiffLines, parseDisplayDiff } from '@/lib/diff-display';
+import { openChangesPanel } from '@/lib/changes-panel';
 
 interface ToolCallDisplayProps {
   block: ToolCallBlock;
@@ -167,7 +170,24 @@ export function ToolCallDisplay({
     setExpanded((prev) => !prev);
   };
 
+  // Open the 改动 panel at this file. The inline card is the notification; the
+  // panel is where the whole change (and git) is reviewed. The panel is a
+  // contribution of the editor plugin (protocol 13), not a host view — see
+  // `openChangesPanel` for the no-plugin branch.
+  const openReview = useCallback(() => {
+    const path = typeof block.args?.path === 'string' ? block.args.path : undefined;
+    openChangesPanel(path ? { file: path } : undefined);
+  }, [block.args]);
+
   const preview = getToolPreview(block);
+
+  // The edit tool returns its diff in the result's `details`; render it inline
+  // so the reader sees what changed instead of "Successfully replaced …".
+  const diff = result?.details?.diff;
+  const diffStats = useMemo(
+    () => (diff ? countDiffLines(parseDisplayDiff(diff)) : null),
+    [diff],
+  );
 
   // Plugin message-renderer: the tool's plugin contributed a declarative
   // card tree alongside its result — render it instead of the raw output.
@@ -293,6 +313,18 @@ export function ToolCallDisplay({
           </span>
         )}
 
+        {/* Change size, so a folded card still says how big the edit was */}
+        {diffStats && (diffStats.added > 0 || diffStats.removed > 0) && (
+          <span className="flex shrink-0 items-center gap-1 font-mono text-[0.625rem] tabular-nums">
+            {diffStats.added > 0 && (
+              <span className="text-emerald-600 dark:text-emerald-400">+{diffStats.added}</span>
+            )}
+            {diffStats.removed > 0 && (
+              <span className="text-red-600 dark:text-red-400">-{diffStats.removed}</span>
+            )}
+          </span>
+        )}
+
         {/* Chevron */}
         <svg
           width="10" height="10" viewBox="0 0 10 10" fill="none"
@@ -359,29 +391,70 @@ export function ToolCallDisplay({
         </div>
       )}
 
-      {/* ── Expanded: args + result ── */}
+      {/* ── Folded diff: a few changed lines so the card says what it did.
+           Clicking anywhere on the block expands it — the header alone was too
+           small a target to discover. ── */}
+      {diff && !expanded && (
+        <div
+          className="border-t border-border/40 cursor-pointer hover:bg-muted/20"
+          onClick={handleToggle}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              handleToggle();
+            }
+          }}
+          role="button"
+          tabIndex={0}
+          title={t('展开')}
+        >
+          <DiffView diff={diff} maxLines={6} />
+        </div>
+      )}
+
+      {/* ── Expanded: diff if the tool produced one, otherwise args + result ── */}
       {expanded && (
         <div className="border-t border-border/40">
-          {/* Input args */}
-          {block.args && Object.keys(block.args).length > 0 && (
-            <pre className="px-2.5 py-2 text-muted-foreground whitespace-pre-wrap font-mono text-[0.6875rem] leading-relaxed max-h-48 overflow-y-auto">
-              {JSON.stringify(block.args, null, 2)}
-            </pre>
-          )}
+          {diff ? (
+            <div>
+              <div className="flex items-center justify-between border-b border-border/30 px-2.5 py-1">
+                <span className="text-[0.625rem] font-medium uppercase tracking-wide text-muted-foreground/70">
+                  {t('改动')}
+                </span>
+                <button
+                  type="button"
+                  onClick={openReview}
+                  className="text-[0.625rem] text-muted-foreground hover:text-foreground hover:underline"
+                >
+                  {t('在改动面板中查看')}
+                </button>
+              </div>
+              <DiffView diff={diff} className="max-h-96" />
+            </div>
+          ) : (
+            <>
+              {/* Input args */}
+              {block.args && Object.keys(block.args).length > 0 && (
+                <pre className="px-2.5 py-2 text-muted-foreground whitespace-pre-wrap font-mono text-[0.6875rem] leading-relaxed max-h-48 overflow-y-auto">
+                  {JSON.stringify(block.args, null, 2)}
+                </pre>
+              )}
 
-          {/* Result — only shown when available and expanded (like reference) */}
-          {result && (
-            <pre className={cn(
-              'px-2.5 py-2 whitespace-pre-wrap font-mono text-[0.6875rem] leading-relaxed max-h-64 overflow-y-auto',
-              'border-t border-border/30',
-              hasError
-                ? 'text-red-600 dark:text-red-400'
-                : resultIsEmpty
-                  ? 'text-muted-foreground/50 italic'
-                  : 'text-muted-foreground',
-            )}>
-              {resultIsEmpty ? '(no output)' : resultText.length > 2000 ? resultText.slice(0, 2000) + '\n... (truncated)' : resultText}
-            </pre>
+              {/* Result — only shown when available and expanded (like reference) */}
+              {result && (
+                <pre className={cn(
+                  'px-2.5 py-2 whitespace-pre-wrap font-mono text-[0.6875rem] leading-relaxed max-h-64 overflow-y-auto',
+                  'border-t border-border/30',
+                  hasError
+                    ? 'text-red-600 dark:text-red-400'
+                    : resultIsEmpty
+                      ? 'text-muted-foreground/50 italic'
+                      : 'text-muted-foreground',
+                )}>
+                  {resultIsEmpty ? '(no output)' : resultText.length > 2000 ? resultText.slice(0, 2000) + '\n... (truncated)' : resultText}
+                </pre>
+              )}
+            </>
           )}
         </div>
       )}

@@ -1,7 +1,6 @@
 import { useRef, useCallback } from 'react';
 import { Paperclip } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useI18n } from '@/i18n';
 
 interface FileUploadButtonProps {
@@ -40,21 +39,17 @@ export function FileUploadButton({ disabled, onFilesSelected }: FileUploadButton
         onChange={handleChange}
         aria-hidden="true"
       />
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            disabled={disabled}
-            className="h-7 w-7 shrink-0"
-            onClick={handleClick}
-            aria-label={t('添加附件')}
-          >
-            <Paperclip className="h-4 w-4" />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent side="top">{t('添加附件')}</TooltipContent>
-      </Tooltip>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        disabled={disabled}
+        className="h-7 w-7 shrink-0"
+        onClick={handleClick}
+        aria-label={t('添加附件')}
+        title={t('添加附件')}
+      >
+        <Paperclip className="h-4 w-4" />
+      </Button>
     </>
   );
 }

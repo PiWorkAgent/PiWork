@@ -13,6 +13,12 @@ interface FileTreeNodeProps {
   depth: number;
   onFileClick: (path: string) => void;
   onRequestDelete: (entry: FileEntry) => void;
+  /** Right-click "Open with" anchor, in viewport coordinates. */
+  onRequestContextMenu: (target: {
+    entry: FileEntry;
+    x: number;
+    y: number;
+  }) => void;
 }
 
 function getFileIcon(name: string, isDirectory: boolean) {
@@ -35,7 +41,14 @@ function getFileIcon(name: string, isDirectory: boolean) {
   }
 }
 
-export function FileTreeNode({ entry, workspaceId, depth, onFileClick, onRequestDelete }: FileTreeNodeProps) {
+export function FileTreeNode({
+  entry,
+  workspaceId,
+  depth,
+  onFileClick,
+  onRequestDelete,
+  onRequestContextMenu,
+}: FileTreeNodeProps) {
   const sdk = useSDK();
   const { t } = useI18n();
   const ref = useRef<HTMLDivElement>(null);
@@ -89,6 +102,12 @@ export function FileTreeNode({ entry, workspaceId, depth, onFileClick, onRequest
         role="button"
         tabIndex={0}
         onClick={handleClick}
+        onContextMenu={(e) => {
+          if (isDirectory) return;
+          e.preventDefault();
+          e.stopPropagation();
+          onRequestContextMenu({ entry, x: e.clientX, y: e.clientY });
+        }}
         onKeyDown={(e) => {
           // Ignore keys that bubbled from the trash button — it handles its own.
           if (e.target !== e.currentTarget) return;
@@ -183,6 +202,7 @@ export function FileTreeNode({ entry, workspaceId, depth, onFileClick, onRequest
                 depth={depth + 1}
                 onFileClick={onFileClick}
                 onRequestDelete={onRequestDelete}
+                onRequestContextMenu={onRequestContextMenu}
               />
             ))}
         </div>

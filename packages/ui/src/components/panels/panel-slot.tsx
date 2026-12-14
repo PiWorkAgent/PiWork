@@ -10,10 +10,12 @@ import { LiveSlot } from './live-slot';
 
 /**
  * Host panels ("the host is the zeroth contributor") — rendered through the
- * same panel registry/lifecycle as plugin panels. File preview is
- * plugin-owned: no host preview panel.
+ * same panel registry/lifecycle as plugin panels. File preview, code editing
+ * and the 改动 review surface are plugin-owned: no host panel for them.
  */
-const HOST_COMPONENTS: Record<string, ComponentType> = {
+type HostPanelProps = { params?: Record<string, unknown>; tabKey?: string };
+
+const HOST_COMPONENTS: Record<string, ComponentType<HostPanelProps>> = {
   'host:plugins': PluginCenter,
   'host:files': FileTree,
   'host:sessions': SessionList,
@@ -95,10 +97,13 @@ export function PanelBody({
   visible?: boolean;
 }) {
   const { t } = useI18n();
+  // Open params are keyed by tab so a host panel can follow an "open at this
+  // file" request the same way a native one does.
+  const hostParams = usePanelStore((s) => (tabKey ? s.params[tabKey] : undefined));
   // Host panel: a React component the shell owns.
   if (panel.source === 'host') {
     const Host = HOST_COMPONENTS[panel.id];
-    return Host ? <Host /> : null;
+    return Host ? <Host params={hostParams} tabKey={tabKey} /> : null;
   }
   // Plugin panel: a web page the host hosts, in a WebContentsView.
   if (panel.pluginId && panel.panelId && panel.entry) {

@@ -13,6 +13,7 @@ import {
   usePanelStore,
   panelIdOfTab,
   panelSnapshotFor,
+  installQuitGuard,
   useCommandStore,
   usePermissionStore,
   initPermissionBridge,
@@ -60,10 +61,15 @@ const queryClient = new QueryClient({
 /**
  * The host is the zeroth panel contributor: settings / plugin-center / the
  * browser flow through the same panel registry, rail and lifecycle as plugins.
- * File preview is plugin-owned — no host fallback panel.
+ * File preview, code editing and the 改动 review surface are plugin-owned — no
+ * host fallback panel.
  */
 const HOST_PANELS: PanelEntry[] = [
   { id: 'host:plugins', title: '插件中心', icon: 'puzzle', source: 'host', keepAlive: 'never', region: 'right' },
+  // 改动 is not here: the review surface is a panel the editor plugin
+  // contributes (protocol 13), next to the code it describes. Chat cards open
+  // it through `openChangesPanel`, which explains itself when the plugin is
+  // disabled.
   // The browser is a plugin panel now (com.pi.browser): its page embeds the
   // host's engine view via piSDK.liveSlot. The engine and its session stay
   // host-owned — the plugin only positions and drives it.
@@ -260,14 +266,21 @@ function AppContent() {
           : undefined;
         if (entry) {
           if (event.tabId) {
-            usePanelStore.getState().closeTab(entry.region, event.tabId);
+            void usePanelStore.getState().requestCloseTab(entry.region, event.tabId);
           } else {
             // No tab named: close every tab of that panel (the old
-            // single-tab semantics).
+            // single-tab semantics). Sequential so a veto stops the run.
             const keys = usePanelStore
               .getState()
               .openPanelIds[entry.region].filter((key) => panelIdOfTab(key) === entry.id);
-            for (const key of keys) usePanelStore.getState().closeTab(entry.region, key);
+            void (async () => {
+              for (const key of keys) {
+                const closed = await usePanelStore
+                  .getState()
+                  .requestCloseTab(entry.region, key);
+                if (!closed) break;
+              }
+            })();
           }
         }
       } else if (event.type === 'tab-update') {
@@ -277,6 +290,8 @@ function AppContent() {
           replaceParams: event.replaceParams,
           identity: event.identity,
         });
+      } else if (event.type === 'tab-state') {
+        usePanelStore.getState().setTabKeepAlive(event.tabId, event.keepAlive);
       } else if (event.type === 'tab-focus') {
         const panel = usePanelStore
           .getState()
@@ -466,6 +481,17 @@ function AppContent() {
         () => undefined,
       );
     });
+  }, []);
+
+  // The window is about to close (red button, Cmd+Q, the menu). Buffers that
+  // would be destroyed live in plugin pages, so main asks — and this renderer,
+  // the only place that knows which plugin tabs are open, runs each through
+  // `panel.beforeClose` and answers.
+  useEffect(() => {
+    const api = (window as unknown as {
+      electronAPI?: { on?: (channel: string, cb: (payload: unknown) => void) => void };
+    }).electronAPI;
+    if (api) installQuitGuard(api);
   }, []);
 
   // The agent's `ui_*` tools: main forwards a high-level command here, this

@@ -3,7 +3,7 @@ import type { OpenDialogOptions, SaveDialogOptions } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { join, isAbsolute } from 'path';
-import type { CapabilityMethod, PluginEvent, PluginPanelStatus, PluginMessageData, PluginMessageFile, PluginMessagePatch, PluginMessageSource, PluginMessageStatus, UiNode } from '@pi/types';
+import type { CapabilityMethod, Message, PluginEvent, PluginPanelStatus, PluginMessageData, PluginMessageFile, PluginMessagePatch, PluginMessageSource, PluginMessageStatus, UiNode } from '@pi/types';
 import { PLUGIN_PROTOCOL_VERSION } from '@pi/types';
 import { deleteFileWithMtimeGuard, writeFileWithMtimeGuard } from '@pi/sdk-wrapper/adapters';
 import type { PluginRegistry } from './registry';
@@ -12,6 +12,15 @@ import type { VlmAnalyzer } from '@main/browser/vlm-analyzer';
 import type { TextModelClient } from '@main/ai/text-model-client';
 import { TabRegistry } from '@main/browser/tab-registry';
 import { extractOfficeText } from './office-extract';
+import {
+  deleteWorkspaceFile,
+  readWorkspaceFile,
+  statWorkspaceFile,
+  writeWorkspaceFile,
+} from '@main/files/workspace-io';
+import { collectAgentChanges } from '@main/checkpoints/agent-changes';
+import { listSessionCheckpoints, revertSessionCheckpoint } from '@main/checkpoints';
+import type { GitDiffResult } from '@main/ipc/git';
 
 /**
  * One window's browser engine: the manager that owns the tab views plus the
@@ -36,6 +45,19 @@ export interface BrowserRouter {
 export interface CapabilityDeps {
   registry: PluginRegistry;
   emitEvent: (evt: PluginEvent) => void;
+  /**
+   * Workspace id → canonical root for `workspace.file.*` (protocol 11).
+   * Returns null for an unknown workspace; the capability never accepts an
+   * arbitrary directory as its root.
+   */
+  resolveWorkspaceRoot?: (workspaceId: string) => Promise<string | null> | string | null;
+  /** Managed child processes (`subprocess.*`, protocol 12). */
+  processes?: {
+    spawn(pluginId: string, params: Record<string, unknown>): Promise<unknown>;
+    write(pluginId: string, params: Record<string, unknown>): unknown;
+    kill(pluginId: string, params: Record<string, unknown>): void;
+    list(pluginId: string): unknown;
+  };
   /** Window-aware resolver for the per-window browser engines. */
   browserRouter?: BrowserRouter;
   /** Screenshot-based planner for browser.walk (needs a configured VLM model). */
@@ -79,6 +101,15 @@ export interface CapabilityDeps {
   ) => Promise<{ entryId: string; revision: number }>;
   /** Deliver a session-scoped signal to the window(s) showing that session. */
   sendToSession?: (sessionId: string, channel: string, payload: unknown) => void;
+  /**
+   * One conversation's transcript, for `changes.agent` (protocol 13). The
+   * review surface moved from a host panel into the editor plugin, so a plugin
+   * now needs the agent's edit history — but only summarised per file; the
+   * messages themselves never cross the boundary.
+   */
+  sessionMessages?: (sessionId: string) => Promise<Message[]>;
+  /** Working-tree diff for `changes.git` (protocol 13). */
+  workspaceDiff?: (workspaceId: string) => Promise<GitDiffResult>;
 }
 
 interface CapabilitySpec {
@@ -245,6 +276,10 @@ function pluginMessageSource(
 export class CapabilityHub {
   private readonly registry: PluginRegistry;
   private readonly emitEvent: (evt: PluginEvent) => void;
+  private readonly resolveWorkspaceRoot?: (
+    workspaceId: string,
+  ) => Promise<string | null> | string | null;
+  private readonly processes?: CapabilityDeps['processes'];
   private readonly browserRouter?: BrowserRouter;
   private readonly vlmAnalyzer?: VlmAnalyzer;
   private readonly aiClient?: TextModelClient;
@@ -268,6 +303,8 @@ export class CapabilityHub {
     pluginId: string,
   ) => Promise<{ entryId: string; revision: number }>;
   private readonly sendToSession?: (sessionId: string, channel: string, payload: unknown) => void;
+  private readonly sessionMessages?: (sessionId: string) => Promise<Message[]>;
+  private readonly workspaceDiff?: (workspaceId: string) => Promise<GitDiffResult>;
   private readonly capabilities = new Map<string, CapabilitySpec>();
   /**
    * New-message timestamps per `${pluginId}:${sessionId}`, for the post rate
@@ -284,6 +321,8 @@ export class CapabilityHub {
   constructor(deps: CapabilityDeps) {
     this.registry = deps.registry;
     this.emitEvent = deps.emitEvent;
+    this.resolveWorkspaceRoot = deps.resolveWorkspaceRoot;
+    this.processes = deps.processes;
     this.browserRouter = deps.browserRouter;
     this.vlmAnalyzer = deps.vlmAnalyzer;
     this.aiClient = deps.aiClient;
@@ -295,8 +334,21 @@ export class CapabilityHub {
     this.updatePluginMessage = deps.updatePluginMessage;
     this.removePluginMessage = deps.removePluginMessage;
     this.sendToSession = deps.sendToSession;
+    this.sessionMessages = deps.sessionMessages;
+    this.workspaceDiff = deps.workspaceDiff;
 
     this.registerCapabilities();
+  }
+
+  private async workspaceRootFor(workspaceId: unknown): Promise<string> {
+    if (typeof workspaceId !== 'string' || !workspaceId) {
+      throw new Error('workspace.file: missing workspaceId');
+    }
+    const resolve = this.resolveWorkspaceRoot;
+    if (!resolve) throw new Error('workspace.file: workspace resolution is not available');
+    const root = await resolve(workspaceId);
+    if (!root) throw new Error(`workspace.file: unknown workspace: ${workspaceId}`);
+    return root;
   }
 
   private registerCapabilities(): void {
@@ -446,6 +498,16 @@ export class CapabilityHub {
         apiVersion: PLUGIN_PROTOCOL_VERSION,
         appVersion: app.getVersion(),
         platform: process.platform,
+        /** Let a plugin degrade when a host in range has a feature off. */
+        features: [
+          'editorContribution',
+          'workspaceFiles',
+          'fileChanged',
+          'beforeClose',
+          'panelTabState',
+          'managedSubprocess',
+          'reviewChanges',
+        ],
       }),
     });
 
@@ -897,6 +959,156 @@ export class CapabilityHub {
         const result = extractOfficeText(path, readFileSync(path));
         return { path, size, type: result.type, text: result.text, meta: result.meta };
       },
+    });
+
+    // ── workspace.file.* (permission: workspace.files) — the editor's file
+    // API. Unlike filesystem.*, every path is confined to a real workspace. ──
+    this.capabilities.set('workspace.file.read', {
+      permission: 'workspace.files',
+      handler: async ({ params }) => {
+        const root = await this.workspaceRootFor(params.workspaceId);
+        return readWorkspaceFile(root, {
+          workspaceId: String(params.workspaceId),
+          path: String(params.path ?? ''),
+          maxBytes: typeof params.maxBytes === 'number' ? params.maxBytes : undefined,
+        });
+      },
+    });
+    this.capabilities.set('workspace.file.write', {
+      permission: 'workspace.files',
+      handler: async ({ params }) => {
+        const root = await this.workspaceRootFor(params.workspaceId);
+        const source =
+          params.source === 'editor' || params.source === 'rename' ? params.source : 'plugin';
+        return writeWorkspaceFile(root, {
+          workspaceId: String(params.workspaceId),
+          path: String(params.path ?? ''),
+          content: String(params.content ?? ''),
+          expectedMtime:
+            typeof params.expectedMtime === 'number' ? params.expectedMtime : undefined,
+          source,
+        });
+      },
+    });
+    this.capabilities.set('workspace.file.stat', {
+      permission: 'workspace.files',
+      handler: async ({ params }) => {
+        const root = await this.workspaceRootFor(params.workspaceId);
+        return statWorkspaceFile(root, {
+          workspaceId: String(params.workspaceId),
+          path: String(params.path ?? ''),
+        });
+      },
+    });
+    this.capabilities.set('workspace.file.delete', {
+      permission: 'workspace.files',
+      handler: async ({ params }) => {
+        const root = await this.workspaceRootFor(params.workspaceId);
+        return deleteWorkspaceFile(root, {
+          workspaceId: String(params.workspaceId),
+          path: String(params.path ?? ''),
+          expectedMtime:
+            typeof params.expectedMtime === 'number' ? params.expectedMtime : undefined,
+        });
+      },
+    });
+
+    // ── changes.* (permission: workspace.changes, protocol 13) — the review
+    // surface. The agent-edit history and its revertability live in main; a
+    // plugin that contributes a 改动 panel renders them but never sees the
+    // transcript. `changes.revert` publishes `file.changed` exactly like the
+    // host IPC does, so open editor buffers update on both paths. ──
+    this.capabilities.set('changes.agent', {
+      permission: 'workspace.changes',
+      handler: async ({ params }) => {
+        const sessionId = String(params.sessionId ?? '');
+        if (!sessionId) throw new Error('changes.agent: missing sessionId');
+        if (!this.sessionMessages) {
+          throw new Error('changes.agent: session access is not available');
+        }
+        const messages = await this.sessionMessages(sessionId);
+        const workspaceId = typeof params.workspaceId === 'string' ? params.workspaceId : '';
+        const root =
+          workspaceId && this.resolveWorkspaceRoot ? await this.resolveWorkspaceRoot(workspaceId) : null;
+        // `root` travels along so the page can resolve a git-baseline path to
+        // an absolute one for "open in editor" without a second capability.
+        return { files: collectAgentChanges(messages, root), root };
+      },
+    });
+    this.capabilities.set('changes.checkpoints', {
+      permission: 'workspace.changes',
+      handler: ({ params }) => {
+        const sessionId = String(params.sessionId ?? '');
+        if (!sessionId) throw new Error('changes.checkpoints: missing sessionId');
+        return { entries: listSessionCheckpoints(sessionId) };
+      },
+    });
+    this.capabilities.set('changes.git', {
+      permission: 'workspace.changes',
+      handler: async ({ params }) => {
+        const workspaceId = String(params.workspaceId ?? '');
+        if (!workspaceId) throw new Error('changes.git: missing workspaceId');
+        if (!this.workspaceDiff) throw new Error('changes.git: git is not available');
+        const result = await this.workspaceDiff(workspaceId);
+        const root = this.resolveWorkspaceRoot ? await this.resolveWorkspaceRoot(workspaceId) : null;
+        return { ...result, root };
+      },
+    });
+    this.capabilities.set('changes.revert', {
+      permission: 'workspace.changes',
+      handler: ({ params }) => {
+        const sessionId = String(params.sessionId ?? '');
+        const callId = String(params.callId ?? '');
+        if (!sessionId || !callId) throw new Error('changes.revert: missing sessionId/callId');
+        return revertSessionCheckpoint(sessionId, callId, params.force === true);
+      },
+    });
+
+    // ── panel.setTabState (protocol 11) — pin a dirty editor buffer ──
+    this.capabilities.set('panel.setTabState', {
+      handler: ({ pluginId, params }) => {
+        const panelId = String(params.panelId ?? '');
+        const tabId = String(params.tabId ?? '');
+        if (!panelId || !tabId) throw new Error('panel.setTabState: missing panelId/tabId');
+        const prefix = `plugin:${pluginId}:${panelId}`;
+        if (tabId !== prefix && !tabId.startsWith(`${prefix}##`)) {
+          throw new Error("panel.setTabState: not one of this plugin's tabs");
+        }
+        const keepAlive =
+          params.keepAlive === 'always' ||
+          params.keepAlive === 'lru' ||
+          params.keepAlive === 'never'
+            ? params.keepAlive
+            : null;
+        this.emitEvent({ type: 'tab-state', pluginId, tabId, keepAlive });
+        return { ok: true };
+      },
+    });
+
+    // ── subprocess.* (permission: subprocess) — only manifest-declared
+    // processes, supervised by the host; output/exit go back as host events. ──
+    const requireProcesses = () => {
+      if (!this.processes) throw new Error('subprocess: process management is unavailable');
+      return this.processes;
+    };
+    this.capabilities.set('subprocess.spawn', {
+      permission: 'subprocess',
+      handler: ({ pluginId, params }) => requireProcesses().spawn(pluginId, params),
+    });
+    this.capabilities.set('subprocess.write', {
+      permission: 'subprocess',
+      handler: ({ pluginId, params }) => requireProcesses().write(pluginId, params),
+    });
+    this.capabilities.set('subprocess.kill', {
+      permission: 'subprocess',
+      handler: ({ pluginId, params }) => {
+        requireProcesses().kill(pluginId, params);
+        return { ok: true };
+      },
+    });
+    this.capabilities.set('subprocess.list', {
+      permission: 'subprocess',
+      handler: ({ pluginId }) => requireProcesses().list(pluginId),
     });
 
     // ── network.fetch (permission: network:<host-pattern>) ──

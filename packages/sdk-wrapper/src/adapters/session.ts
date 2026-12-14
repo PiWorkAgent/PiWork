@@ -11,6 +11,7 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync, statSync } from 'f
 import * as path from 'path';
 import { extractThinkContent } from '../utils/think-parser.js';
 import { detectWrittenFiles, getMimeType } from '../utils/file-detection.js';
+import { pickToolResultDetails } from '../utils/tool-details.js';
 
 /**
  * The session list shows a one-line title. Use the first non-empty line of the
@@ -405,6 +406,7 @@ export function agentMessageToBlocks(msg: any, cwd?: string): ContentBlock[] {
           });
         } else if (block.type === 'toolResult' || block.type === 'tool_result') {
           const resultContent = extractTextFromContent(block.content);
+          const details = pickToolResultDetails(block.details);
           blocks.push({
             id: `b-tr-${msg.timestamp || Date.now()}-${i}`,
             type: 'tool_result',
@@ -412,6 +414,7 @@ export function agentMessageToBlocks(msg: any, cwd?: string): ContentBlock[] {
             toolCallId: block.toolCallId || `tc-${i}`,
             result: resultContent,
             isError: block.isError,
+            ...(details ? { details } : {}),
           });
           // If the tool result content also contains images, produce image blocks
           if (Array.isArray(block.content)) {
@@ -462,6 +465,9 @@ export function agentMessageToBlocks(msg: any, cwd?: string): ContentBlock[] {
     // rendered while streaming — without them the card degrades to a bare
     // header row and its buttons lose their plugin.
     const card = msg.details?.card;
+    // The edit tool's diff rides in the same persisted details blob as a
+    // plugin card, and must survive a reopen just like the card does.
+    const details = pickToolResultDetails(msg.details);
     blocks.push({
       id: `b-tr-${msg.timestamp || Date.now()}`,
       type: 'tool_result',
@@ -471,6 +477,7 @@ export function agentMessageToBlocks(msg: any, cwd?: string): ContentBlock[] {
       isError: msg.isError,
       ...(msg.toolName ? { toolName: msg.toolName } : {}),
       ...(card ? { card } : {}),
+      ...(details ? { details } : {}),
     });
   } else if (msg.role === 'bashExecution') {
     blocks.push({

@@ -1,0 +1,4 @@
+node_modules/
+dist/
+# Build output only — `ui/` unanchored would also swallow `src/ui/`.
+/ui/

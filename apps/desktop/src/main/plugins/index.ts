@@ -7,6 +7,7 @@ import type {
   InstallResult,
   LocalPackageInfo,
   MarketEntry,
+  Message,
   PluginEvent,
   PluginInfo,
   PluginReadmeResult,
@@ -15,7 +16,9 @@ import type {
   PluginMessageData,
   PluginMessagePatch,
 } from '@pi/types';
-import { PLUGIN_PROTOCOL_VERSION } from '@pi/types';
+import { PLUGIN_PROTOCOL_VERSION, isTextPath } from '@pi/types';
+import { ProcessManager } from '@main/processes/manager';
+import type { GitDiffResult } from '@main/ipc/git';
 import { PluginRegistry } from './registry';
 import { parseFrontmatter } from '@earendil-works/pi-coding-agent';
 import { CapabilityHub } from './capability-hub';
@@ -26,6 +29,7 @@ import { PluginProcess, spawnBackend } from './plugin-process';
 import { takeToolSession } from './session-context';
 import { registerPluginProtocolHandler } from './protocol';
 import { PluginMarketplace } from './marketplace';
+import { bundledSeedRoot, listBundledSeeds, seedBundledPlugins } from './seed';
 import { readLocalReadme, readMarketReadme, type ReadmeLanguage } from './readme';
 import { retryFs } from './fs-retry';
 import { shouldAutoRollback } from './install-policy';
@@ -78,6 +82,7 @@ export class PluginSystem {
   readonly capabilityHub: CapabilityHub;
   readonly marketplace: PluginMarketplace;
   private processes = new Map<string, PluginProcess>();
+  private processManager!: ProcessManager;
   /** In-flight installs, so the plugin center's 取消 button can abort them. */
   private installAborts = new Map<string, AbortController>();
   /** Active UI port pairs: `${pluginId}:${webContentsId}` — ensureUiPort is idempotent on these. */
@@ -161,13 +166,50 @@ export class PluginSystem {
     eventSink?: PluginEventSink;
     /** session → workspace id; see `resolveSessionWorkspace`. */
     resolveSessionWorkspace?: (sessionId?: string) => string | null;
+    /**
+     * Workspace id → canonical root for `workspace.file.*` (protocol 11).
+     * Only real workspaces resolve; an arbitrary directory must not become a
+     * plugin's file root.
+     */
+    resolveWorkspaceRoot?: (workspaceId: string) => Promise<string | null>;
+    /**
+     * Session transcript, for `changes.agent` (protocol 13). The review
+     * surface is a plugin panel now; main summarises the transcript per file
+     * and never hands the messages themselves to the plugin.
+     */
+    sessionMessages?: (sessionId: string) => Promise<Message[]>;
+    /** Working-tree diff, for `changes.git` (protocol 13). */
+    workspaceDiff?: (workspaceId: string) => Promise<GitDiffResult>;
   }) {
     this.eventSink = opts?.eventSink;
     this.resolveSessionWorkspace = opts?.resolveSessionWorkspace;
     this.registry = new PluginRegistry({ ...opts, appVersion: app.getVersion() });
+    this.processManager = new ProcessManager({
+      send: (pluginId, event, data) => {
+        this.processes.get(pluginId)?.pushHostEvent(event, data);
+      },
+      resolveWorkspaceRoot: opts?.resolveWorkspaceRoot,
+    });
     this.capabilityHub = new CapabilityHub({
       registry: this.registry,
       emitEvent: (evt) => this.emitEvent(evt),
+      resolveWorkspaceRoot: opts?.resolveWorkspaceRoot,
+      processes: {
+        spawn: (pluginId, payload) => this.spawnSubprocess(pluginId, payload),
+        write: (pluginId, payload) =>
+          this.processManager.write(
+            pluginId,
+            String(payload.sessionId ?? ''),
+            String(payload.dataB64 ?? ''),
+          ),
+        kill: (pluginId, payload) =>
+          this.processManager.kill(
+            pluginId,
+            String(payload.sessionId ?? ''),
+            payload.signal === 'SIGKILL' ? 'SIGKILL' : 'SIGTERM',
+          ),
+        list: (pluginId) => this.processManager.list(pluginId),
+      },
       browserRouter: opts?.browserRouter,
       vlmAnalyzer: opts?.vlmAnalyzer,
       aiClient: opts?.aiClient,
@@ -191,6 +233,8 @@ export class PluginSystem {
           : Promise.reject(new Error('messages.remove: no conversation store attached')),
       sendToSession: (sessionId, channel, payload) =>
         this.eventSink?.sendToSession(sessionId, channel, payload),
+      sessionMessages: opts?.sessionMessages,
+      workspaceDiff: opts?.workspaceDiff,
     });
     this.marketplace = new PluginMarketplace(this.registry);
   }
@@ -216,6 +260,13 @@ export class PluginSystem {
     // reject `init()` — skipping the menu, tool catalog, quit hooks and
     // session retirement that follow it.
     try {
+      // Seed the bundled first-party plugins into the user root BEFORE the
+      // first scan, so this boot already sees them. Never overwrites an
+      // existing copy and never resurrects one the user uninstalled.
+      const seeded = seedBundledPlugins(this.registry);
+      if (seeded.seeded.length > 0) {
+        console.log(`[plugins] seeded first-party plugin(s): ${seeded.seeded.join(', ')}`);
+      }
       this.registry.scan();
       registerPluginProtocolHandler(this.registry);
     } catch (err) {
@@ -255,6 +306,19 @@ export class PluginSystem {
     this.onExtensionsChanged?.();
   }
 
+  private spawnSubprocess(
+    pluginId: string,
+    params: Record<string, unknown>,
+  ): Promise<unknown> {
+    const plugin = this.registry.get(pluginId);
+    if (!plugin) return Promise.reject(new Error('subprocess: unknown plugin'));
+    return this.processManager.spawn(pluginId, plugin.rootPath, plugin.manifest, {
+      processId: String(params.processId ?? ''),
+      workspaceId:
+        typeof params.workspaceId === 'string' ? params.workspaceId : undefined,
+    });
+  }
+
   private async activate(pluginId: string, rootPath: string, backendEntry: string, appVersion: string): Promise<void> {
     try {
       this.registry.setState(pluginId, 'activating');
@@ -269,7 +333,12 @@ export class PluginSystem {
         // Crash restart: the backend was replaced under the same process object,
         // so activate() does not run. Panel views survive untouched — their
         // ports point at the dead process until we rewire.
-        if (state === 'crashed' || state === 'error') this.clearUiPorts(pluginId);
+        if (state === 'crashed' || state === 'error') {
+          this.clearUiPorts(pluginId);
+          // Orphaned language servers must not outlive the backend that owns
+          // them; a restarted backend starts fresh ones.
+          this.processManager.killPlugin(pluginId);
+        }
         if (state === 'active') {
           this.onBackendStarted?.(pluginId);
           this.pushSessionSnapshot(proc);
@@ -300,6 +369,7 @@ export class PluginSystem {
 
   /** Kill a running backend (if any) and drop it from the process map. */
   private stopPlugin(pluginId: string): void {
+    this.processManager.killPlugin(pluginId);
     const proc = this.processes.get(pluginId);
     if (proc) {
       proc.kill();
@@ -944,6 +1014,10 @@ export class PluginSystem {
       }
       this.registry.scan();
       this.refreshRuntimeStates();
+      // A first-party plugin the user removes stays removed: the installer's
+      // seed must not bring it back on the next launch. 恢复默认插件 clears
+      // this record.
+      this.registry.markUninstalled(pluginId, plugin.manifest.version);
       // After scan(), which re-reads the file: the preference dies with the
       // copy it was set on, so a reinstall is not born disabled.
       this.registry.forgetPlugin(pluginId);
@@ -977,6 +1051,48 @@ export class PluginSystem {
     return { ok: true, pluginId };
   }
 
+  /**
+   * Reinstall the bundled first-party plugin(s) — 恢复默认插件.
+   *
+   * Clears the "user uninstalled this" record and seeds the copy back, or
+   * simply enables it when it is still on disk. Never overwrites an installed
+   * copy: a user-updated or rolled-back version stays theirs.
+   */
+  async restoreDefault(
+    pluginId?: string,
+  ): Promise<InstallResult & { pluginIds?: string[] }> {
+    const seedRoot = bundledSeedRoot();
+    if (!seedRoot) return { ok: false, error: '这个安装包没有内置的默认插件' };
+    const available = listBundledSeeds(seedRoot);
+    const ids = pluginId ? [pluginId] : available.map((seed) => seed.id);
+    if (ids.length === 0 || !ids.every((id) => available.some((seed) => seed.id === id))) {
+      return { ok: false, error: `内置插件里没有 "${pluginId ?? '?'}"` };
+    }
+
+    for (const id of ids) this.registry.clearUninstalled(id);
+    const outcome = seedBundledPlugins(this.registry, seedRoot, pluginId ? { only: pluginId } : {});
+    const restored = ids.filter((id) =>
+      outcome.seeded.includes(id) ||
+      outcome.skipped.some((skip) => skip.id === id && skip.reason === 'installed'),
+    );
+    if (restored.length === 0) {
+      return { ok: false, error: '恢复默认插件失败' };
+    }
+
+    this.registry.scan();
+    this.refreshRuntimeStates();
+    for (const id of restored) {
+      const plugin = this.registry.get(id);
+      if (!plugin) continue;
+      if (!plugin.enabled) this.registry.setEnabled(id, true);
+      if (plugin.state !== 'incompatible') await this.activateResolved(id);
+    }
+    this.emitEvent({ type: 'plugins-changed' });
+    this.onExtensionsChanged?.();
+    console.log(`[plugins] restored default plugin(s): ${restored.join(', ')}`);
+    return { ok: true, pluginIds: restored };
+  }
+
   /** All installed plugins, including disabled/incompatible ones. */
   listAllInfos(): PluginInfo[] {
     return this.registry.all().map((p) => this.registry.toInfo(p));
@@ -1004,6 +1120,69 @@ export class PluginSystem {
       return `plugin:${plugin.manifest.id}:${panel.id}`;
     }
     return null;
+  }
+
+  /**
+   * Resolve which plugin panel edits text files (protocol 11 `editors`
+   * contribution). The counterpart of `findPreviewHandler`: dev > user, then
+   * the lowest priority; ties keep the earlier (dev) plugin. Returns null when
+   * no enabled, compatible plugin claims the file.
+   */
+  findEditorHandler(
+    filePath: string,
+  ): { panelId: string; pluginId: string; editorId: string } | null {
+    if (!isTextPath(filePath)) return null;
+    const ext = filePath.toLowerCase().split('.').pop()?.split('?')[0] ?? '';
+    const ranked = [...this.registry.all()].sort(
+      (a, b) => sourcePriority(b.source) - sourcePriority(a.source),
+    );
+    let best: {
+      priority: number;
+      panelId: string;
+      pluginId: string;
+      editorId: string;
+    } | null = null;
+
+    for (const plugin of ranked) {
+      if (!plugin.enabled || plugin.state === 'incompatible' || plugin.state === 'error') continue;
+      const panels = plugin.manifest.contributes?.panels ?? [];
+      for (const editor of plugin.manifest.contributes?.editors ?? []) {
+        if (!editor.match.includes('*') && !editor.match.includes(ext)) continue;
+        const panel = panels.find((candidate) => candidate.id === editor.panel);
+        if (
+          !panel ||
+          panel.multiInstance !== true ||
+          (panel.region ?? 'right') !== 'right' ||
+          panel.scope !== 'global'
+        ) {
+          continue;
+        }
+        const priority = editor.priority ?? 100;
+        if (!best || priority < best.priority) {
+          best = {
+            priority,
+            pluginId: plugin.manifest.id,
+            panelId: `plugin:${plugin.manifest.id}:${editor.panel}`,
+            editorId: editor.id,
+          };
+        }
+      }
+    }
+    return best
+      ? { panelId: best.panelId, pluginId: best.pluginId, editorId: best.editorId }
+      : null;
+  }
+
+  /** Ask a backend whether one of its tabs may close (protocol 11). */
+  requestPanelClose(
+    pluginId: string,
+    panelId: string,
+    tabId: string,
+    timeoutMs?: number,
+  ): Promise<boolean> {
+    const proc = this.processes.get(pluginId);
+    if (!proc) return Promise.resolve(true);
+    return proc.requestPanelClose(panelId, tabId, timeoutMs);
   }
 
   private handleCapabilityCall(pluginId: string, msg: CapabilityCallMessage): void {
@@ -1120,6 +1299,7 @@ export class PluginSystem {
   }
 
   dispose(): void {
+    this.processManager.dispose();
     for (const proc of this.processes.values()) {
       proc.kill();
     }

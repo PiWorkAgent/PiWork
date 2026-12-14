@@ -1,11 +1,11 @@
 import { app, shell } from 'electron';
 import { APP_NAME } from '@main/branding';
 import { installCrashReporting } from '@main/crash-reporting';
-import { registerIpcHandlers } from '@main/ipc/index';
+import { hostSessionMessages, hostWorkspaceDiff, registerIpcHandlers } from '@main/ipc/index';
 import { registerNativeIpcHandlers } from '@main/ipc/native';
 import { registerWindowIpcHandlers } from '@main/ipc/windows';
 import { SettingsManager, ModelRegistry, ModelRuntime, getAgentDir } from '@earendil-works/pi-coding-agent';
-import { setSharedModelRuntime } from '@pi/sdk-wrapper/adapters';
+import { createRealWorkspaceService, setSharedModelRuntime } from '@pi/sdk-wrapper/adapters';
 import type { RunSettledInfo } from '@pi/sdk-wrapper/adapters';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'fs';
 import { dirname, join } from 'path';
@@ -23,6 +23,8 @@ import { registerLiveSlotIpcHandlers } from '@main/plugins/slots';
 import { createHostAgentTools, type AgentCustomTool } from '@main/agent-tools';
 import { uiAutomation } from '@main/ui-automation';
 import { PermissionService, installPermissionGate, registerPermissionIpc } from '@main/permissions';
+import { installCheckpointHook } from '@main/checkpoints';
+import { publishFileChanged, setFileChangePluginSink } from '@main/files/changed';
 import { readPermissionMode, writePermissionMode } from '@main/permissions/mode-store';
 import { AskService, registerAskIpc } from '@main/asks';
 import { TodoService, registerTodoIpc } from '@main/todos';
@@ -416,11 +418,32 @@ if (!gotLock) {
     const resolveSessionWorkspace = (sessionId?: string): string | null =>
       sessionId && sessionId !== 'default' ? (sessionWorkspaces.get(sessionId) ?? null) : null;
 
+    // `workspace.file.*` only accepts a real workspace; a plugin cannot turn
+    // an arbitrary directory into its file root by naming it.
+    const pluginWorkspaceService = createRealWorkspaceService();
+    const resolvePluginWorkspaceRoot = async (workspaceId: string): Promise<string | null> => {
+      try {
+        const workspaces = await pluginWorkspaceService.list();
+        return (
+          workspaces.find((workspace) => workspace.id === workspaceId || workspace.path === workspaceId)
+            ?.path ?? null
+        );
+      } catch {
+        return null;
+      }
+    };
+
     const pluginSystem = new PluginSystem({
       browserRouter: windows,
       vlmAnalyzer,
       aiClient,
       resolveSessionWorkspace,
+      resolveWorkspaceRoot: resolvePluginWorkspaceRoot,
+      // `changes.*` (protocol 13). Both helpers resolve their services lazily:
+      // `registerIpcHandlers` runs after this constructor, so calling them is
+      // only legal once a panel asks — which is always after startup.
+      sessionMessages: hostSessionMessages,
+      workspaceDiff: hostWorkspaceDiff,
       // chat.send: relay a plugin's message to the renderer, which owns the
       // composer. A payload naming a workspace goes to the window showing that
       // workspace — a scheduled reminder must not inject into whichever window
@@ -458,6 +481,10 @@ if (!gotLock) {
         sendToFocused: (channel, payload) => windows.sendToFocused(channel, payload),
       },
     });
+    // One file-change signal for the renderer and editor plugins alike.
+    setFileChangePluginSink((event) =>
+      pluginSystem.pushHostEvent('file.changed', 'workspace.files', event),
+    );
     pluginPlaybackHook = (key, playing) =>
       pluginSystem.pushHostEvent('voice.playback', 'voice', { key, playing });
     const pluginMessageSettings = new PluginMessageSettingsService(
@@ -510,6 +537,16 @@ if (!gotLock) {
         // separate afterToolCall wrapper; it must run under the same session
         // key as the permission gate.
         installToolContractGate(session, info.sessionKey);
+        // Pre-edit snapshots for "undo this edit". Installed last so the
+        // permission gate decides first and a denied call is never snapshotted.
+        installCheckpointHook(session, info.sessionKey, info.cwd, (path) =>
+          publishFileChanged({
+            workspaceId: info.cwd ?? null,
+            path,
+            kind: 'change',
+            source: 'agent',
+          }),
+        );
       },
       // The agent service knows when a run has settled; the plugin system is
       // how plugins learn about it. Wiring the two belongs here, in the
@@ -701,11 +738,40 @@ if (!gotLock) {
     // destroying the last one would leave the state file empty and the next
     // launch would open a single blank window.
     //
+    // Quitting also destroys every plugin page, so unsaved buffers in plugin
+    // panels have to be asked about FIRST — each window's renderer runs its
+    // open plugin tabs through `panel.beforeClose`. A deny cancels the quit;
+    // the renderer is also asked when a single window closes (windows.ts).
+    //
     // The browser's auth cookies are session cookies, which Chromium keeps in
     // memory only. Give the cookie flush one more chance on quit, but never
     // let a hung cookie store block the app from exiting.
+    let quitState: 'idle' | 'confirming' | 'confirmed' = 'idle';
     let quitCookiesFlushed = false;
     app.on('before-quit', (event) => {
+      if (quitState === 'confirming') {
+        // A second quit request while the confirmation is up must not slip
+        // past it.
+        event.preventDefault();
+        return;
+      }
+      if (quitState === 'idle') {
+        event.preventDefault();
+        quitState = 'confirming';
+        void windows
+          .confirmAllWindowsClose()
+          .catch(() => true)
+          .then((allow) => {
+            if (!allow) {
+              quitState = 'idle';
+              return;
+            }
+            quitState = 'confirmed';
+            windows.prepareToQuit();
+            app.quit();
+          });
+        return;
+      }
       windows.prepareToQuit();
       if (quitCookiesFlushed) return;
       quitCookiesFlushed = true;

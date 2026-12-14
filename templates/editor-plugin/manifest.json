@@ -1,0 +1,66 @@
+{
+  "id": "com.pi.editor",
+  "name": "代码编辑器",
+  "description": "在右栏编辑代码：打开、保存、mtime 冲突提示、未保存关闭确认、agent 改动联动。",
+  "version": "0.1.0",
+  "apiVersion": 13,
+  "engines": { "pi-desktop": ">=0.4.13" },
+  "backend": "./dist/backend.mjs",
+  "icon": "edit",
+  "permissions": ["workspace.files", "workspace.changes", "subprocess"],
+  "contributes": {
+    "panels": [
+      {
+        "id": "editor",
+        "title": "代码编辑器",
+        "icon": "edit",
+        "entry": "ui/index.html",
+        "multiInstance": true,
+        "scope": "global",
+        "keepAlive": "lru",
+        "region": "right",
+        "surfaceOnActivity": false,
+        "order": -100
+      },
+      {
+        "id": "changes",
+        "title": "改动",
+        "icon": "changes",
+        "hidden": true,
+        "entry": "ui/changes.html",
+        "multiInstance": false,
+        "scope": "global",
+        "keepAlive": "lru",
+        "region": "right",
+        "surfaceOnActivity": false,
+        "order": -99
+      }
+    ],
+    "editors": [
+      { "id": "text", "panel": "editor", "match": ["*"], "priority": 0 }
+    ],
+    "processes": [
+      {
+        "id": "ts-lsp",
+        "title": "TypeScript",
+        "command": "node",
+        "entry": "node_modules/typescript-language-server/lib/cli.mjs",
+        "args": ["--stdio"],
+        "cwd": "workspace",
+        "maxInstances": 2
+      },
+      {
+        "id": "py-lsp",
+        "title": "Python",
+        "command": "node",
+        "entry": "node_modules/pyright/langserver.index.js",
+        "args": ["--stdio"],
+        "cwd": "workspace",
+        "maxInstances": 2
+      },
+      { "id": "rust-lsp", "title": "Rust", "command": "system", "executable": "rust-analyzer", "cwd": "workspace" },
+      { "id": "go-lsp", "title": "Go", "command": "system", "executable": "gopls", "cwd": "workspace" },
+      { "id": "java-lsp", "title": "Java", "command": "system", "executable": "jdtls", "cwd": "workspace" }
+    ]
+  }
+}

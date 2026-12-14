@@ -13,7 +13,7 @@ import {
   EyeOff,
   ExternalLink,
 } from 'lucide-react';
-import { cn, isPreviewableInRightPanel, openWithSystemApp } from '@/lib/utils';
+import { cn, openWithSystemApp } from '@/lib/utils';
 import { useUIStore } from '@/stores/ui-store';
 import { useI18n } from '@/i18n';
 import type { FileBlock } from '@pi/types';
@@ -87,7 +87,9 @@ export function FileBlockDisplay({ block }: FileBlockDisplayProps) {
   const Icon = getFileIcon(block.mimeType, block.fileName);
   const showPreview = PRESENTABLE_TEXT_TYPES.has(block.mimeType) && block.data;
   const expandable = isExpandable(block.mimeType);
-  const canOpenInPanel = !!block.workspacePath && isPreviewableInRightPanel(block.workspacePath);
+  // Any workspace file has somewhere to go: text → editor, non-text → the
+  // viewer if it claims it, else the system app. The resolver decides.
+  const canOpenInPanel = !!block.workspacePath;
 
   let previewText = '';
   if (showPreview && block.data) {
@@ -105,8 +107,7 @@ export function FileBlockDisplay({ block }: FileBlockDisplayProps) {
   }
 
   const handleClick = () => {
-    // Open in the right panel via the plugin filePreview chain — same
-    // behavior as the Files sidebar.
+    // Same routing as the Files sidebar: text → editor, non-text → viewer.
     if (canOpenInPanel && block.workspacePath) {
       setActivePreviewFile(block.workspacePath);
     } else {

@@ -9,7 +9,7 @@ import {
   statSync,
   type Dirent,
 } from 'fs';
-import { join, resolve, dirname, delimiter } from 'path';
+import { join, resolve, dirname, delimiter, relative, isAbsolute } from 'path';
 import type {
   PluginManifest,
   PluginRuntimeState,
@@ -61,6 +61,14 @@ export interface PluginsStateFile {
    */
   registry?: string;
   plugins?: Record<string, { enabled?: boolean }>;
+  /**
+   * First-party plugins the user removed. The installer's seed must not
+   * resurrect a plugin the user deliberately uninstalled; "恢复默认插件"
+   * clears the entry and seeds it again.
+   */
+  uninstalled?: Record<string, { version?: string; at?: string }>;
+  /** Version of the first-party seed that was copied in, per plugin id. */
+  seeded?: Record<string, string>;
 }
 
 const SOURCE_PRIORITY: Record<PluginSource, number> = { dev: 3, user: 2 };
@@ -217,6 +225,47 @@ export class PluginRegistry {
     if (!this.stateFile.plugins || !(pluginId in this.stateFile.plugins)) return;
     delete this.stateFile.plugins[pluginId];
     if (Object.keys(this.stateFile.plugins).length === 0) delete this.stateFile.plugins;
+    this.saveState();
+  }
+
+  // ── First-party seed bookkeeping ──
+  //
+  // `_state.json` is the only place that survives an uninstall (the plugin
+  // directory does not), so it records both what the installer seeded and
+  // what the user removed. Seeding runs before the first scan(), hence the
+  // explicit loadState() in each mutator.
+
+  wasUninstalled(pluginId: string): boolean {
+    // Seeding asks this before the first scan(), so the in-memory file may
+    // still be empty even though disk records a deliberate uninstall.
+    this.loadState();
+    return Boolean(this.stateFile.uninstalled?.[pluginId]);
+  }
+
+  markUninstalled(pluginId: string, version?: string): void {
+    this.loadState();
+    this.stateFile.uninstalled = {
+      ...(this.stateFile.uninstalled ?? {}),
+      [pluginId]: { version, at: new Date().toISOString() },
+    };
+    this.saveState();
+  }
+
+  clearUninstalled(pluginId: string): void {
+    this.loadState();
+    if (!this.stateFile.uninstalled || !(pluginId in this.stateFile.uninstalled)) return;
+    delete this.stateFile.uninstalled[pluginId];
+    if (Object.keys(this.stateFile.uninstalled).length === 0) delete this.stateFile.uninstalled;
+    this.saveState();
+  }
+
+  seededVersion(pluginId: string): string | undefined {
+    return this.stateFile.seeded?.[pluginId];
+  }
+
+  markSeeded(pluginId: string, version: string): void {
+    this.loadState();
+    this.stateFile.seeded = { ...(this.stateFile.seeded ?? {}), [pluginId]: version };
     this.saveState();
   }
 
@@ -396,6 +445,85 @@ export class PluginRegistry {
       toolNames.add(tool.name);
     }
 
+    // Editor claims (protocol 11). A malformed claim is dropped with a
+    // warning instead of rejecting the plugin: the rest of its contributions
+    // keep working, and the host simply never routes a file to it.
+    if (manifest.contributes?.editors) {
+      const byPanelId = new Map(
+        (manifest.contributes.panels ?? []).map((panel) => [panel.id, panel]),
+      );
+      const editorIds = new Set<string>();
+      manifest.contributes.editors = manifest.contributes.editors.filter((editor) => {
+        const panel = byPanelId.get(editor.panel);
+        if (!editor.id || editorIds.has(editor.id)) {
+          console.warn(`[plugins] Editor claim with a missing/duplicate id in ${dir}`);
+          return false;
+        }
+        if (!panel) {
+          console.warn(`[plugins] Editor "${editor.id}" names unknown panel "${editor.panel}" in ${dir}`);
+          return false;
+        }
+        if (panel.multiInstance !== true || (panel.region ?? 'right') !== 'right' || panel.scope !== 'global') {
+          console.warn(
+            `[plugins] Editor panel "${panel.id}" must be multiInstance, region right and scope global in ${dir}`,
+          );
+          return false;
+        }
+        if (
+          !Array.isArray(editor.match) ||
+          editor.match.length === 0 ||
+          editor.match.some((match) => typeof match !== 'string' || !/^(\*|[a-z0-9+_-]+)$/.test(match))
+        ) {
+          console.warn(`[plugins] Editor "${editor.id}" has an invalid match list in ${dir}`);
+          return false;
+        }
+        editor.match = editor.match.map((match) => match.toLowerCase());
+        editorIds.add(editor.id);
+        return true;
+      });
+    }
+
+    // Managed child processes (protocol 12). A malformed declaration rejects
+    // the manifest: unlike a bad editor claim, this is a command the host
+    // would execute.
+    if (manifest.contributes?.processes) {
+      const processIds = new Set<string>();
+      for (const process of manifest.contributes.processes) {
+        if (!process.id || processIds.has(process.id)) {
+          console.warn(`[plugins] Process with a missing/duplicate id in ${dir}`);
+          return null;
+        }
+        if (!['node', 'system', 'binary'].includes(process.command)) {
+          console.warn(`[plugins] Process "${process.id}" has an invalid command in ${dir}`);
+          return null;
+        }
+        if (process.command === 'node') {
+          if (!process.entry) {
+            console.warn(`[plugins] Node process "${process.id}" has no entry in ${dir}`);
+            return null;
+          }
+          const entry = process.entry.replace(/\\/g, '/').replace(/^\/+/, '');
+          const entryPath = resolve(dir, entry);
+          const rel = relative(resolve(dir), entryPath);
+          if (!rel || rel.startsWith('..') || isAbsolute(rel) || !existsSync(entryPath)) {
+            console.warn(`[plugins] Process "${process.id}" entry is missing or escapes the plugin in ${dir}`);
+            return null;
+          }
+          process.entry = entry;
+        } else if (process.command === 'system' && !process.executable) {
+          console.warn(`[plugins] System process "${process.id}" has no executable in ${dir}`);
+          return null;
+        }
+        if (
+          process.maxInstances !== undefined &&
+          (!Number.isFinite(process.maxInstances) || process.maxInstances < 1)
+        ) {
+          process.maxInstances = undefined;
+        }
+        processIds.add(process.id);
+      }
+    }
+
     // Backend entry must exist when declared. Normalize separators first for
     // the same reason as panel entries: `dist\\main.mjs` must resolve (and run)
     // on POSIX too.
@@ -451,6 +579,17 @@ export class PluginRegistry {
       source: plugin.source,
       state: plugin.state,
       permissions: plugin.manifest.permissions ?? [],
+      apiVersion: plugin.manifest.apiVersion,
+      editors: (plugin.manifest.contributes?.editors ?? []).map((editor) => ({
+        id: editor.id,
+        panel: editor.panel,
+        match: editor.match,
+        priority: editor.priority,
+      })),
+      processes: (plugin.manifest.contributes?.processes ?? []).map((process) => ({
+        id: process.id,
+        command: process.command,
+      })),
       previousVersion: this.getPreviousVersion(id),
       shadowed: plugin.shadowed,
       iconUrl: pluginIconUrl,

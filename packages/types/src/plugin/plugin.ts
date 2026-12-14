@@ -112,6 +112,12 @@ export interface PluginInfo {
   source: PluginSource;
   state: PluginRuntimeState;
   permissions: string[];
+  /** Protocol version the manifest was written against (for the plugin center). */
+  apiVersion?: number;
+  /** Text-file editor claims; empty when the plugin is not an editor. */
+  editors?: Array<{ id: string; panel: string; match: string[]; priority?: number }>;
+  /** Declared managed processes (protocol 12). */
+  processes?: Array<{ id: string; command: 'node' | 'system' | 'binary' }>;
   /**
    * The version a rollback would restore, when one is kept. Present only after
    * an upgrade — it is what makes "回到上一版" offerable in the plugin center.
@@ -185,6 +191,13 @@ export type PluginEvent =
     }
   /** Surface an already-open host tab (no new tab, no params matching). */
   | { type: 'tab-focus'; pluginId: string; tabId: string; focus: boolean }
+  /** A plugin changed one tab's keep-alive (dirty editor buffers pin). */
+  | {
+      type: 'tab-state';
+      pluginId: string;
+      tabId: string;
+      keepAlive: 'always' | 'lru' | 'never' | null;
+    }
   /** Marketplace install progress phases. */
   | { type: 'install-phase'; pluginId: string; phase: import('./market.js').InstallPhase }
   /**

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import type { StateStorage } from 'zustand/middleware';
 import { getDesktopLayoutId, getDesktopWindowId } from '@/lib/window-identity';
+import { panelIdOfTab, instanceIdOfTab, tabKeyOf } from '@/lib/tab-keys';
 import type {
   PluginInfo,
   PluginPanelStatus,
@@ -100,33 +101,10 @@ export interface PanelEntry {
   order?: number;
 }
 
-/**
- * A tab is identified by a KEY in `openPanelIds`, not by a panel entry:
- *
- *   singleton tab   → key === panel entry id (`plugin:com.pi.tasks:items`)
- *   instance tab    → key === `<panel entry id>##<instanceId>`
- *
- * The suffix is what lets one manifest panel have several host tabs (the file
- * viewer, the browser) without inventing panel ids the backend never declared.
- * `panelIdOfTab` / `instanceIdOfTab` are the only places that parse it.
- */
-const TAB_INSTANCE_SEP = '##';
-
-/** The panel entry id behind a tab key (singleton keys ARE panel ids). */
-export function panelIdOfTab(key: string): string {
-  const at = key.indexOf(TAB_INSTANCE_SEP);
-  return at === -1 ? key : key.slice(0, at);
-}
-
-/** The instance suffix of a multi-instance tab key, or null for a singleton. */
-export function instanceIdOfTab(key: string): string | null {
-  const at = key.indexOf(TAB_INSTANCE_SEP);
-  return at === -1 ? null : key.slice(at + TAB_INSTANCE_SEP.length);
-}
-
-export function tabKeyOf(panelId: string, instanceId?: string | null): string {
-  return instanceId ? `${panelId}${TAB_INSTANCE_SEP}${instanceId}` : panelId;
-}
+// Tab-key parsing lives in a store-free module so host-side rules (plugin
+// beforeClose guards, tab ownership) can be tested without a renderer. These
+// re-exports keep the store the import site for components.
+export { panelIdOfTab, instanceIdOfTab, tabKeyOf };
 
 function newInstanceId(): string {
   const c = (globalThis as { crypto?: Crypto }).crypto;
@@ -313,6 +291,12 @@ function computeMounted(
     }
   }
 
+  // A plugin can pin individual tabs (an unsaved editor buffer) regardless of
+  // the panel's own keepAlive and the mount cap.
+  for (const key of allKeys) {
+    if (tabKeepAliveOverrides.get(key) === 'always') mounted.add(key);
+  }
+
   // Open tabs mount within the per-region cap; the coldest go first
   // (hibernation — the tab keeps its strip entry and reloads when used).
   // 'never' keeps its contract even as an open tab: it unmounts while hidden.
@@ -322,7 +306,12 @@ function computeMounted(
     const hiddenTabs = openPanelIds[region]
       .filter((key) => {
         const panel = panelOfKey(byId, key);
-        return panel && !mounted.has(key) && panel.keepAlive !== 'never';
+        return (
+          panel &&
+          !mounted.has(key) &&
+          panel.keepAlive !== 'never' &&
+          tabKeepAliveOverrides.get(key) !== 'never'
+        );
       })
       .sort((a, b) => rankOf(a) - rankOf(b));
     let budget = TAB_MOUNT_CAP;
@@ -665,6 +654,23 @@ function defaultScope(panel: { scope?: PanelScope; region: PanelRegion }): Panel
   return panel.scope ?? (panel.region === 'left' ? 'global' : 'session');
 }
 
+/**
+ * Per-tab "may I close?" guards, registered by a panel body (the editor
+ * registers one while it holds an unsaved buffer). Kept outside the store:
+ * guards are functions, never serialized.
+ */
+const closeGuards = new Map<string, () => boolean>();
+
+/**
+ * Runtime-only per-tab keep-alive overrides (protocol 11). An editor plugin
+ * pins a dirty tab with `always` and releases it to `lru` when clean, so only
+ * live unsaved buffers hold a native view. Never persisted.
+ */
+const tabKeepAliveOverrides = new Map<string, PanelKeepAlive>();
+
+/** One close request per tab at a time — a double click must not double-ask. */
+const closeInFlight = new Set<string>();
+
 export const usePanelStore = create<PanelStoreState>()(
   persist(
     (set) => ({
@@ -903,7 +909,12 @@ export const usePanelStore = create<PanelStoreState>()(
        * closed tab was last); with no tabs left the column shows the plugin
        * grid. Closing is deliberate — the LRU keeps the page warm for a while.
        */
-      closeTab: (region, key) =>
+      closeTab: (region, key, opts) => {
+        if (!opts?.skipGuard) {
+          const guard = closeGuards.get(key);
+          if (guard && !guard()) return;
+        }
+        tabKeepAliveOverrides.delete(key);
         set((s) => {
           const selected = s.openPanelIds[region];
           const idx = selected.indexOf(key);
@@ -974,7 +985,61 @@ export const usePanelStore = create<PanelStoreState>()(
             splitGroups,
             mountedIds: computeMounted(s.panels, focusedId, openPanelIds, s.recency, splitGroups),
           };
-        }),
+        });
+      },
+
+      registerCloseGuard: (key, guard) => {
+        closeGuards.set(key, guard);
+      },
+      unregisterCloseGuard: (key) => {
+        closeGuards.delete(key);
+      },
+
+      setTabKeepAlive: (tabId, keepAlive) => {
+        const had = tabKeepAliveOverrides.has(tabId);
+        if (keepAlive) tabKeepAliveOverrides.set(tabId, keepAlive);
+        else tabKeepAliveOverrides.delete(tabId);
+        if (had === Boolean(keepAlive)) return;
+        set((s) => ({
+          mountedIds: computeMounted(s.panels, s.focusedId, s.openPanelIds, s.recency, s.splitGroups),
+        }));
+      },
+
+      requestCloseTab: async (region, key) => {
+        if (closeInFlight.has(key)) return false;
+        const guard = closeGuards.get(key);
+        if (guard && !guard()) return false;
+
+        const entry = usePanelStore.getState().panels.find((p) => p.id === panelIdOfTab(key));
+        if (entry && entry.source !== 'host' && entry.pluginId && entry.panelId) {
+          closeInFlight.add(key);
+          try {
+            const api = (
+              window as unknown as {
+                electronAPI?: {
+                  invoke?: (channel: string, ...args: unknown[]) => Promise<unknown>;
+                };
+              }
+            ).electronAPI;
+            const response = api?.invoke
+              ? ((await api.invoke('pi:plugin:request-close', {
+                  pluginId: entry.pluginId,
+                  panelId: entry.panelId,
+                  tabId: key,
+                })) as { allow?: boolean } | undefined)
+              : undefined;
+            if (response && response.allow === false) return false;
+          } catch {
+            // A dead backend must not trap the user; the host already treats
+            // an absent view as "nothing to save".
+          } finally {
+            closeInFlight.delete(key);
+          }
+        }
+
+        usePanelStore.getState().closeTab(region, key, { skipGuard: true });
+        return true;
+      },
 
       /**
        * Move `key` into a new column on its right (the tab's split button).
@@ -1754,7 +1819,17 @@ export interface PanelStoreState {
     },
   ) => void;
   /** Close a tab (it leaves the strip; active falls to a neighbour). */
-  closeTab: (region: PanelRegion, key: string) => void;
+  closeTab: (region: PanelRegion, key: string, opts?: { skipGuard?: boolean }) => void;
+  /** Called before closeTab; returning false aborts the close. */
+  registerCloseGuard: (key: string, guard: () => boolean) => void;
+  unregisterCloseGuard: (key: string) => void;
+  /** Pin/release one tab's keep-alive (a plugin editor's dirty buffer). */
+  setTabKeepAlive: (tabId: string, keepAlive: PanelKeepAlive | null) => void;
+  /**
+   * The user-initiated close path: host close guards, then the plugin's
+   * beforeClose (if any), then closeTab. Resolves true when the tab closed.
+   */
+  requestCloseTab: (region: PanelRegion, key: string) => Promise<boolean>;
   /**
    * Show `key` side by side with a second tab of the same multi-instance
    * panel (an existing empty tab, else a new instance). No-op for panels that

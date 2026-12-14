@@ -11,6 +11,7 @@ import { createModelRegistry, getSharedModelRuntime } from './model-runtime.js';
 import { extractThinkContent } from '../utils/think-parser.js';
 import { deleteFileWithMtimeGuard, writeFileWithMtimeGuard } from '../utils/safe-write.js';
 import { detectWrittenFiles } from '../utils/file-detection.js';
+import { pickToolResultDetails } from '../utils/tool-details.js';
 import { migrateModelsConfig, modelCapabilitiesOf } from './config.js';
 
 /**
@@ -1850,6 +1851,9 @@ export function createRealChatService(
             const rawResult = (event as any).result;
             // Plugin message-renderer card tree (declarative chat cards).
             const cardTree = rawResult?.details?.card ?? undefined;
+            // Diff payload of built-in edit calls — the transcript renders it
+            // inline instead of the "Successfully replaced …" text.
+            const details = pickToolResultDetails(rawResult?.details);
             let resultText: string;
             if (rawResult && typeof rawResult === 'object' && Array.isArray(rawResult.content)) {
               resultText = rawResult.content
@@ -1872,6 +1876,7 @@ export function createRealChatService(
                 toolName,
                 result: resultText,
                 card: cardTree,
+                ...(details ? { details } : {}),
                 isError: (event as any).isError || rawResult?.isError || false,
               } as ToolResultBlock,
             });

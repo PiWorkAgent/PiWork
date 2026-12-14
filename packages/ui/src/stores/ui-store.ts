@@ -3,44 +3,144 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 import { setPanelLayoutWorkspace, usePanelStore } from './panel-store';
 import { useComposerStore } from './composer-store';
 import { windowScopedStorage, hasDesktopWindowApi } from '@/lib/window-identity';
+import { isTextPath } from '@pi/types';
+import { decideFileOpen, getFileOpenChoice, type FileOpenChoice } from '@/lib/file-open';
+import { toast } from './toast-store';
+import { t } from '@/i18n';
 import { openWithSystemApp } from '@/lib/utils';
 
-/**
- * Route an absolute path through the filePreview contribution chain and open
- * it in the right column.
- *
- * Exported (rather than living only in `setActivePreviewFile`) so a multi-file
- * drop can await the routing in drop order — concurrent `find-preview`
- * responses would otherwise open the tabs in arbitrary order and focus the
- * wrong one.
- */
-export async function openPreviewFile(path: string): Promise<void> {
-  useUIStore.setState({ activePreviewFilePath: path });
+export interface OpenFileOptions {
+  /** Jump to this 1-based line in the editor. */
+  line?: number;
+  /** Override the stored per-extension preference for this one open. */
+  prefer?: FileOpenChoice;
+  /** Default true. Set false for background auto-open (never hijack the OS). */
+  fallbackToSystem?: boolean;
+}
 
-  const api = (window as unknown as {
-    electronAPI?: { invoke?: (channel: string, ...args: unknown[]) => Promise<unknown> };
-  }).electronAPI;
-  if (!api?.invoke) return;
+function electronInvoke(): ((channel: string, ...args: unknown[]) => Promise<unknown>) | undefined {
+  return (
+    window as unknown as { electronAPI?: { invoke?: (channel: string, ...args: unknown[]) => Promise<unknown> } }
+  ).electronAPI?.invoke;
+}
 
+async function findPreviewPanel(path: string): Promise<string | null> {
+  const invoke = electronInvoke();
+  if (!invoke) return null;
   try {
-    const res = await api.invoke('pi:plugin:find-preview', { path });
-    const panelId = (res as { panelId?: string | null } | undefined)?.panelId;
-    if (panelId) {
-      useUIStore.setState({ rightPanelOpen: true });
-      // The store routes this into the FOCUSED editor group: it reuses that
-      // group's empty tab or opens a new tab there, leaving every other group
-      // untouched. That is exactly the VS Code editor-group behaviour.
-      usePanelStore.getState().openPanel(panelId, { focus: true, params: { file: path } });
-    } else {
-      // No preview plugin claims this extension — code files, and the
-      // formats the file viewer deliberately leaves out (mkv/avi, Office
-      // formats without a renderer). Hand it to the system instead:
-      // falling through silently made the click look broken.
-      openWithSystemApp(path, useUIStore.getState().activeWorkspaceId ?? undefined);
-    }
+    const res = (await invoke('pi:plugin:find-preview', { path })) as
+      | { panelId?: string | null }
+      | undefined;
+    return res?.panelId ?? null;
   } catch {
-    // A dropped file with no route is not actionable enough to toast; the
-    // panel simply does not open.
+    return null;
+  }
+}
+
+/** Which plugin panel claims text editing for this file (protocol 11). */
+async function findEditorPanel(path: string): Promise<string | null> {
+  const invoke = electronInvoke();
+  if (!invoke) return null;
+  try {
+    const res = (await invoke('pi:plugin:find-editor', { path })) as
+      | { panelId?: string | null }
+      | undefined;
+    return res?.panelId ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One "no editor plugin" notice per session: a multi-file drop would open
+ * several files and stack one toast per file. A successful open resets it, so
+ * losing the plugin again later still says why.
+ */
+let editorFallbackNoticeShown = false;
+
+/**
+ * Open a text file in the plugin editor that claims it. The host no longer has
+ * an editor of its own: with no usable plugin (none installed, disabled,
+ * incompatible) the file goes to the system app and a toast points at the
+ * one-click restore in 设置 → 通用. The identity is the absolute path, so a
+ * second open focuses the existing tab and merges the new `line` into params.
+ */
+export async function openFileInEditor(path: string, line?: number): Promise<void> {
+  const panelId = await findEditorPanel(path);
+  if (panelId) {
+    editorFallbackNoticeShown = false;
+    useUIStore.setState({ rightPanelOpen: true });
+    usePanelStore.getState().openPanel(panelId, {
+      focus: true,
+      identity: `file:${path}`,
+      params: { file: path, ...(line && line > 0 ? { line } : {}) },
+    });
+    return;
+  }
+  openWithSystemApp(path, useUIStore.getState().activeWorkspaceId ?? undefined);
+  if (!editorFallbackNoticeShown) {
+    editorFallbackNoticeShown = true;
+    toast(t('没有可用的编辑器插件，已用系统应用打开文件。可以在 设置 → 通用 里恢复。'));
+  }
+}
+
+function openViewerPanel(panelId: string, path: string): void {
+  useUIStore.setState({ rightPanelOpen: true });
+  // The store routes this into the FOCUSED editor group: it reuses that
+  // group's empty tab or opens a new tab there, leaving every other group
+  // untouched. That is exactly the VS Code editor-group behaviour.
+  usePanelStore.getState().openPanel(panelId, { focus: true, params: { file: path } });
+}
+
+/** Explicit preview — "Open with → Viewer" and callers that must not reach an editor. */
+export async function openFileInViewer(path: string): Promise<boolean> {
+  const panelId = await findPreviewPanel(path);
+  if (!panelId) return false;
+  openViewerPanel(panelId, path);
+  return true;
+}
+
+/**
+ * The single entry point for "open this file".
+ *
+ * Text opens in the editor (the rule the agent's grep/edit already imply);
+ * non-text goes to a claiming viewer and falls back to the system. A stored
+ * per-extension preference overrides the default, and `prefer` overrides that
+ * for one click (Open With).
+ *
+ * Exported so a multi-file drop can await routing in drop order — concurrent
+ * `find-preview` responses would otherwise open the tabs in arbitrary order
+ * and focus the wrong one.
+ */
+export async function openFileInWorkspace(
+  path: string,
+  options: OpenFileOptions = {},
+): Promise<void> {
+  useUIStore.setState({ activePreviewFilePath: path });
+  const isText = isTextPath(path);
+  const preference = options.prefer ?? getFileOpenChoice(path);
+  // Only ask the plugin registry when the answer can matter.
+  const wantsPreview = !isText || preference === 'viewer';
+  const previewPanel = wantsPreview ? await findPreviewPanel(path) : null;
+  const target = decideFileOpen({ isText, preference, hasPreview: previewPanel !== null });
+
+  if (target === 'editor') {
+    await openFileInEditor(path, options.line);
+    return;
+  }
+  if (target === 'viewer') {
+    if (previewPanel) {
+      openViewerPanel(previewPanel, path);
+      return;
+    }
+    // The claim vanished between lookup and open; a text file still has a home.
+    if (isText) {
+      await openFileInEditor(path, options.line);
+      return;
+    }
+  }
+  if (options.fallbackToSystem !== false) {
+    openWithSystemApp(path, useUIStore.getState().activeWorkspaceId ?? undefined);
   }
 }
 
@@ -205,15 +305,14 @@ export const useUIStore = create<UIState>()(
         useComposerStore.getState().enterSession(id);
         set({ activeSessionId: id, sessionBootstrapStatus: 'idle', sessionBootstrapError: null });
       },
-      // File selection routes through the filePreview contribution chain:
-      // a plugin panel claims the extension — there is no host fallback
-      // (preview is fully plugin-owned).
+      // Retained name for existing call sites: opening a file is now routed by
+      // `openFileInWorkspace` (text → editor, non-text → viewer → system).
       setActivePreviewFile: (path) => {
         if (!path) {
           set({ activePreviewFilePath: null });
           return;
         }
-        void openPreviewFile(path);
+        void openFileInWorkspace(path);
       },
       toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
       toggleRightPanel: () => set((s) => ({ rightPanelOpen: !s.rightPanelOpen })),

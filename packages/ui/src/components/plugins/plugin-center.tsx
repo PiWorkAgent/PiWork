@@ -285,6 +285,14 @@ function InstalledItem({ plugin, onOpenDetails }: { plugin: PluginInfo; onOpenDe
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-[13px] font-medium leading-5">{plugin.name}</span>
             <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">v{plugin.version}</span>
+            {/* The protocol the INSTALLED copy targets, same as the catalog row:
+                it is what decides "update the plugin" vs "update the app", and
+                it must be readable before an update is attempted. */}
+            {plugin.apiVersion !== undefined ? (
+              <span className="shrink-0 text-[11px] text-muted-foreground">
+                {t('协议 {version}', { version: plugin.apiVersion })}
+              </span>
+            ) : null}
             <span className={cn('inline-flex shrink-0 items-center gap-1.5 text-[11px]', status.tone)}>
               <span className={cn('h-1.5 w-1.5 rounded-full', status.dot)} />
               {status.label}

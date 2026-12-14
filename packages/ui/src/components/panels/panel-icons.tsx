@@ -19,6 +19,8 @@ import {
   Search,
   SlidersHorizontal,
   LayoutTemplate,
+  FileDiff,
+  SquarePen,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -60,6 +62,11 @@ const ICONS: Record<string, LucideIcon> = {
   clock: Clock,
   sliders: SlidersHorizontal,
   layout: LayoutTemplate,
+  diff: FileDiff,
+  changes: FileDiff,
+  review: FileDiff,
+  edit: SquarePen,
+  editor: SquarePen,
 };
 
 export function panelIcon(key: string | undefined): LucideIcon {

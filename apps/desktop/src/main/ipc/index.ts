@@ -16,11 +16,14 @@ import type {
   EmbeddingTestResult,
   FileIndexSettings,
   FileIndexStatus,
+  Message,
 } from '@pi/types';
 import { windows } from '@main/windows';
 import { APP_NAME } from '@main/branding';
 import { hostWindowOf } from './guard';
 import { createAuthIpc, type AuthIpc } from './auth.js';
+import { readWorkspaceDiff, registerGitIpc, type GitDiffResult } from './git.js';
+import { registerCheckpointIpc } from '@main/checkpoints';
 
 // Services are created during registerIpcHandlers() (called from app.whenReady)
 // to avoid module-load-time initialization in packaged builds.
@@ -32,6 +35,23 @@ let chatService: ChatService;
 let authService: AuthService;
 let authIpc: AuthIpc;
 let fileIndexIpc: FileIndexIpc | undefined;
+
+/**
+ * One conversation's transcript, for the review capability (`changes.agent`,
+ * protocol 13). The plugin panel gets the per-file summary, never this list;
+ * these two helpers exist so the capability handlers do not reach into the
+ * module-level services themselves. They are called after registration, so
+ * resolving the service at call time (rather than capturing it) is required.
+ */
+export async function hostSessionMessages(sessionId: string): Promise<Message[]> {
+  const session = await sessionService.get(sessionId);
+  return session.messages;
+}
+
+/** Working-tree diff for `changes.git` — same reader as the host IPC. */
+export function hostWorkspaceDiff(workspaceId: string): Promise<GitDiffResult> {
+  return readWorkspaceDiff(workspaceService, workspaceId);
+}
 
 /**
  * The slice of the workspace file index the renderer can configure. Building
@@ -92,6 +112,12 @@ export function registerIpcHandlers(
 
   fileIndexIpc = options?.fileIndex;
   workspaceService = createRealWorkspaceService();
+  // Read-only git diff for the review panel (workspace-scoped, no path from
+  // the renderer). Separate from the SDK request router: it's desktop-only.
+  registerGitIpc(workspaceService);
+  registerCheckpointIpc();
+  // Language services belong to the editor plugin now (managed subprocesses);
+  // the host keeps no LSP of its own.
   sessionService = createRealSessionService();
   fileService = createRealFileService();
   configService = createRealConfigService(defaultCwd, undefined, modelRuntime, settingsManager);

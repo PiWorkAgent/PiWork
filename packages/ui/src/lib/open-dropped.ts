@@ -1,5 +1,4 @@
-import { isPreviewableInRightPanel, openWithSystemApp } from './utils';
-import { openPreviewFile, useUIStore } from '../stores/ui-store';
+import { openFileInWorkspace } from '../stores/ui-store';
 import { toast } from '../stores/toast-store';
 import { t } from '../i18n';
 
@@ -23,7 +22,6 @@ export async function openDroppedPaths(paths: string[]): Promise<void> {
       electronAPI?: { fs?: { stat?: (path: string) => Promise<{ isDirectory?: boolean }> } };
     }
   ).electronAPI;
-  const workspaceId = useUIStore.getState().activeWorkspaceId ?? undefined;
 
   let opened = 0;
   for (const path of paths) {
@@ -35,11 +33,8 @@ export async function openDroppedPaths(paths: string[]): Promise<void> {
     } catch {
       continue;
     }
-    if (isPreviewableInRightPanel(path)) {
-      await openPreviewFile(path);
-    } else {
-      openWithSystemApp(path, workspaceId);
-    }
+    // The unified resolver: text → editor, non-text → viewer → system.
+    await openFileInWorkspace(path);
     opened += 1;
   }
   if (opened === 0) toast(t('没有可打开的文件'), 'error');

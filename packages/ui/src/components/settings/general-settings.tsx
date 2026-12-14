@@ -5,7 +5,10 @@ import { useTheme } from '@/hooks/use-theme';
 import { cn } from '@/lib/utils';
 import { Switch } from '@/components/ui/switch';
 import { Input } from '@/components/ui/input';
+import { Button } from '@/components/ui/button';
 import { useUIStore } from '@/stores/ui-store';
+import { usePluginStore } from '@/stores/plugin-store';
+import { hasUsableEditorPlugin } from '@/lib/plugin-lifecycle';
 import { hasProxyApi, proxyApi } from '@/lib/network-client';
 import {
   useI18n,
@@ -92,6 +95,20 @@ export function GeneralSettingsPage() {
   const setLanguage = useLanguageStore((s) => s.setLanguage);
   const compactMode = useUIStore((s) => s.compactMode);
   const setCompactMode = useUIStore((s) => s.setCompactMode);
+  const installedPlugins = usePluginStore((s) => s.installed);
+  const restoreDefaultPlugin = usePluginStore((s) => s.restoreDefaultPlugin);
+  const [restoringPlugin, setRestoringPlugin] = useState(false);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  // Disabled/incompatible/crashed copies do not count — files go to the
+  // system app, and the row below offers the one-click restore.
+  const editorPluginReady = hasUsableEditorPlugin(installedPlugins);
+  const restoreEditorPlugin = async (): Promise<void> => {
+    setRestoringPlugin(true);
+    setRestoreError(null);
+    const result = await restoreDefaultPlugin();
+    setRestoringPlugin(false);
+    if (!result.ok) setRestoreError(result.error ?? t('恢复默认插件失败'));
+  };
 
   return (
     <div className="h-full overflow-y-auto overscroll-contain px-6 py-2">
@@ -138,6 +155,33 @@ export function GeneralSettingsPage() {
             onCheckedChange={setCompactMode}
             aria-label={t('紧凑模式')}
           />
+        </Row>
+
+        <Row
+          label={t('编辑器插件')}
+          hint={t('代码文件由插件编辑器打开。没有可用的编辑器插件时，文件会用系统应用打开。')}
+          footer={
+            !editorPluginReady ? (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span>{t('没有可用的编辑器插件，打开文件会用系统应用。')}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-6 px-2 text-xs"
+                  disabled={restoringPlugin}
+                  onClick={() => void restoreEditorPlugin()}
+                >
+                  {t('恢复默认编辑器插件')}
+                </Button>
+                {restoreError && <span className="text-destructive">{restoreError}</span>}
+              </div>
+            ) : undefined
+          }
+        >
+          <span className={cn('text-xs', editorPluginReady ? 'text-muted-foreground' : 'text-destructive')}>
+            {editorPluginReady ? t('已启用') : t('不可用')}
+          </span>
         </Row>
 
         {hasProxyApi() && <ProxyRow />}

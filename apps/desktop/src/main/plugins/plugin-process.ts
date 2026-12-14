@@ -1,5 +1,6 @@
 import { utilityProcess, MessagePortMain } from 'electron';
 import type { UtilityProcess } from 'electron';
+import { randomUUID } from 'node:crypto';
 import { join } from 'path';
 import type {
   CapabilityCallMessage,
@@ -52,6 +53,11 @@ export class PluginProcess {
   private toolSeq = 0;
   private toolPending = new Map<string, { resolve: (v: { content?: PluginToolContent[]; details?: unknown; card?: UiNode }) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   private contextPending = new Map<string, { resolve: (v: string | undefined) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+  /** panel-before-close requests waiting for the backend's verdict. */
+  private closePending = new Map<
+    string,
+    { resolve: (allow: boolean) => void; timer: NodeJS.Timeout }
+  >();
 
   constructor(opts: { pluginId: string; backendPath: string; dataDir: string; appVersion: string }) {
     this.pluginId = opts.pluginId;
@@ -131,6 +137,14 @@ export class PluginProcess {
         }
         break;
       }
+      case 'panel-before-close-result': {
+        const pending = this.closePending.get(msg.requestId ?? '');
+        if (pending) {
+          this.closePending.delete(msg.requestId ?? '');
+          pending.resolve(msg.allow === true);
+        }
+        break;
+      }
       case 'log':
         console.log(`[plugin:${this.pluginId}] [${msg.level}] ${msg.message}`);
         break;
@@ -138,6 +152,9 @@ export class PluginProcess {
   }
 
   private handleCrash(code: number): void {
+    // A crashed backend cannot hold a buffer any more: a pending close prompt
+    // must not block the user.
+    this.resolveCloseRequests(true);
     if (this.restartCount < MAX_RESTARTS) {
       const delay = RESTART_BACKOFF_MS[Math.min(this.restartCount, RESTART_BACKOFF_MS.length - 1)];
       this.restartCount++;
@@ -266,6 +283,38 @@ export class PluginProcess {
     });
   }
 
+  /**
+   * Ask the backend whether one of its tabs may close (protocol 11). A dead
+   * backend allows (nothing is holding state); a live one that does not answer
+   * within the timeout vetoes, so unsaved work is never silently discarded.
+   */
+  requestPanelClose(panelId: string, tabId: string, timeoutMs = 8_000): Promise<boolean> {
+    if (!this.child || this.disposed) return Promise.resolve(true);
+    const requestId = randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.closePending.delete(requestId);
+        resolve(false);
+      }, timeoutMs);
+      this.closePending.set(requestId, {
+        resolve: (allow) => {
+          clearTimeout(timer);
+          resolve(allow);
+        },
+        timer,
+      });
+      this.post({ type: 'panel-before-close', requestId, panelId, tabId, timeoutMs });
+    });
+  }
+
+  private resolveCloseRequests(allow: boolean): void {
+    for (const pending of this.closePending.values()) {
+      clearTimeout(pending.timer);
+      pending.resolve(allow);
+    }
+    this.closePending.clear();
+  }
+
   /** Push a host event (e.g. browser.urlChanged) to the backend. */
   pushHostEvent(event: string, data?: unknown): void {
     this.post({ type: 'host-event', event, data });
@@ -301,6 +350,7 @@ export class PluginProcess {
       pending.reject(new Error('backend disposed'));
     }
     this.contextPending.clear();
+    this.resolveCloseRequests(true);
     if (this.child) {
       this.child.kill();
       this.child = null;

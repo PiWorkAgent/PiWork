@@ -222,6 +222,9 @@ const PLUGIN_SDK_SOURCE = String.raw`
       });
       postToHost({
         kind: 'request', id: id, panelId: PANEL_ID,
+        // The host tab key: lets the backend learn which port belongs to which
+        // tab, so targeted ctx.send(panelId, …, tabId) reaches only that page.
+        tabId: VIEW && VIEW.tabId ? VIEW.tabId : undefined,
         method: method, params: params || {}
       });
     });
@@ -230,6 +233,7 @@ const PLUGIN_SDK_SOURCE = String.raw`
   function emit(event, data) {
     postToHost({
       kind: 'event', id: 'ev-' + (++seq), panelId: PANEL_ID,
+      tabId: VIEW && VIEW.tabId ? VIEW.tabId : undefined,
       event: event, data: data
     });
   }

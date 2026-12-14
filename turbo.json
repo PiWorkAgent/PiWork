@@ -1,7 +1,13 @@
 {
   "$schema": "https://turbo.build/schema.json",
   "globalDependencies": ["**/.env.*local"],
-  "globalEnv": ["PI_PLUGIN_REGISTRY", "PI_DEV_PLUGINS", "PI_UPDATE_API_BASE"],
+  "globalEnv": [
+    "PI_PLUGIN_REGISTRY",
+    "PI_DEV_PLUGINS",
+    "PI_UPDATE_API_BASE",
+    "PI_CODING_AGENT_DIR",
+    "PI_PLUGIN_SEED_DIR"
+  ],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],

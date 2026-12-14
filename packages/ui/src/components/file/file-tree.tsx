@@ -19,13 +19,28 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { isPreviewableInRightPanel, openWithSystemApp } from '@/lib/utils';
+import { isTextPath } from '@pi/types';
 import {
   canImportFiles,
   droppedFilePaths,
   importDroppedFiles,
   isOsFileDrag,
 } from '@/lib/os-drop';
+import { openFileInWorkspace } from '@/stores/ui-store';
+import {
+  extensionKey,
+  getFileOpenChoice,
+  setFileOpenChoice,
+  type FileOpenChoice,
+} from '@/lib/file-open';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 
 const HIDDEN_DIRS = new Set(['.git', 'node_modules', '.vite', 'dist', '.next', '__pycache__', '.DS_Store']);
 const DEBOUNCE_MS = 150;
@@ -50,6 +65,48 @@ export function FileTree() {
   const activeWorkspaceId = useUIStore((s) => s.activeWorkspaceId);
   const setActivePreviewFile = useUIStore((s) => s.setActivePreviewFile);
   const { t } = useI18n();
+
+  // Right-click "Open with" menu, anchored at the pointer.
+  const [fileMenu, setFileMenu] = useState<{ path: string; x: number; y: number } | null>(null);
+  const [fileMenuHasPreview, setFileMenuHasPreview] = useState(false);
+  useEffect(() => {
+    if (!fileMenu) return;
+    let cancelled = false;
+    setFileMenuHasPreview(false);
+    const api = (
+      window as unknown as {
+        electronAPI?: { invoke?: (channel: string, ...args: unknown[]) => Promise<unknown> };
+      }
+    ).electronAPI;
+    if (!api?.invoke) return;
+    api
+      .invoke('pi:plugin:find-preview', { path: fileMenu.path })
+      .then((res) => {
+        if (!cancelled) {
+          setFileMenuHasPreview(
+            !!(res as { panelId?: string | null } | undefined)?.panelId,
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [fileMenu]);
+
+  const menuPath = fileMenu?.path ?? null;
+  const menuIsText = !!menuPath && isTextPath(menuPath);
+  const menuChoice = menuPath ? getFileOpenChoice(menuPath) : undefined;
+  const chooseDefault = (choice: FileOpenChoice) => {
+    if (!menuPath) return;
+    setFileOpenChoice(menuPath, choice);
+    setFileMenu(null);
+    toast(
+      t('已设为 {ext} 的默认打开方式', {
+        ext: extensionKey(menuPath) || t('无扩展名'),
+      }),
+    );
+  };
 
   // Filename search over the whole workspace; while a query is active it
   // replaces the tree with a flat result list.
@@ -143,11 +200,8 @@ export function FileTree() {
   };
 
   const handleFileClick = (path: string) => {
-    if (isPreviewableInRightPanel(path)) {
-      setActivePreviewFile(path);
-    } else {
-      openWithSystemApp(path, activeWorkspaceId!);
-    }
+    // Text → editor, non-text → viewer (if claimed) → system.
+    setActivePreviewFile(path);
   };
 
   // ── OS file drop: copy into the workspace root ──
@@ -344,6 +398,10 @@ export function FileTree() {
               role="button"
               tabIndex={0}
               onClick={() => handleFileClick(entry.path)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setFileMenu({ path: entry.path, x: e.clientX, y: e.clientY });
+              }}
               onKeyDown={(e) => {
                 if (e.target !== e.currentTarget) return;
                 if (e.key === 'Enter') handleFileClick(entry.path);
@@ -403,6 +461,14 @@ export function FileTree() {
                 depth={0}
                 onFileClick={handleFileClick}
                 onRequestDelete={requestDelete}
+                onRequestContextMenu={(entryPoint) => {
+                  if (entryPoint.entry.type !== 'file') return;
+                  setFileMenu({
+                    path: entryPoint.entry.path,
+                    x: entryPoint.x,
+                    y: entryPoint.y,
+                  });
+                }}
               />
             ))}
         </div>
@@ -447,6 +513,71 @@ export function FileTree() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <DropdownMenu
+        open={!!fileMenu}
+        onOpenChange={(open) => {
+          if (!open) setFileMenu(null);
+        }}
+      >
+        <DropdownMenuTrigger asChild>
+          <span
+            aria-hidden
+            className="pointer-events-none fixed h-px w-px"
+            style={{ left: fileMenu?.x ?? 0, top: fileMenu?.y ?? 0 }}
+          />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" sideOffset={2} className="min-w-[12rem]">
+          {menuPath && menuIsText && (
+            <DropdownMenuItem
+              onSelect={() => {
+                setFileMenu(null);
+                void openFileInWorkspace(menuPath, { prefer: 'editor' });
+              }}
+            >
+              <span className="flex-1">{t('在编辑器中打开')}</span>
+              {menuChoice === 'editor' && <span className="text-muted-foreground">✓</span>}
+            </DropdownMenuItem>
+          )}
+          {menuPath && fileMenuHasPreview && (
+            <DropdownMenuItem
+              onSelect={() => {
+                setFileMenu(null);
+                void openFileInWorkspace(menuPath, { prefer: 'viewer' });
+              }}
+            >
+              <span className="flex-1">{t('在文件查看器中预览')}</span>
+              {menuChoice === 'viewer' && <span className="text-muted-foreground">✓</span>}
+            </DropdownMenuItem>
+          )}
+          {menuPath && (
+            <DropdownMenuItem
+              onSelect={() => {
+                setFileMenu(null);
+                void openFileInWorkspace(menuPath, { prefer: 'system' });
+              }}
+            >
+              <span className="flex-1">{t('用系统应用打开')}</span>
+              {menuChoice === 'system' && <span className="text-muted-foreground">✓</span>}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel>{t('设为默认打开方式')}</DropdownMenuLabel>
+          {menuIsText && (
+            <DropdownMenuItem onSelect={() => chooseDefault('editor')}>
+              {t('文本编辑器')}
+            </DropdownMenuItem>
+          )}
+          {fileMenuHasPreview && (
+            <DropdownMenuItem onSelect={() => chooseDefault('viewer')}>
+              {t('文件查看器')}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onSelect={() => chooseDefault('system')}>
+            {t('系统应用')}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }

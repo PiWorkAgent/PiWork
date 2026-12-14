@@ -58,6 +58,18 @@
     --sidebar-accent-foreground: 0 0% 5%;
     --sidebar-border: 0 0% 92%;
     --sidebar-ring: 0 0% 9%;
+    /* CodeMirror syntax palette (HSL triplets, consumed via hsl(var(...))). */
+    --cm-keyword: 265 45% 42%;
+    --cm-string: 145 45% 30%;
+    --cm-comment: 0 0% 52%;
+    --cm-number: 25 65% 38%;
+    --cm-function: 210 60% 40%;
+    --cm-type: 185 50% 32%;
+    --cm-operator: 0 0% 28%;
+    --cm-name: 0 0% 22%;
+    --cm-heading: 0 0% 10%;
+    --cm-link: 210 60% 40%;
+    --cm-invalid: 0 70% 45%;
     --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto,
       'Helvetica Neue', Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
       /* Linux CJK: fontconfig usually resolves these; naming them keeps a
@@ -96,6 +108,17 @@
     --sidebar-accent-foreground: 0 0% 92%;
     --sidebar-border: 0 0% 15%;
     --sidebar-ring: 0 0% 65%;
+    --cm-keyword: 265 55% 76%;
+    --cm-string: 145 45% 62%;
+    --cm-comment: 0 0% 55%;
+    --cm-number: 30 65% 66%;
+    --cm-function: 210 70% 72%;
+    --cm-type: 185 45% 66%;
+    --cm-operator: 0 0% 78%;
+    --cm-name: 0 0% 86%;
+    --cm-heading: 0 0% 95%;
+    --cm-link: 210 70% 72%;
+    --cm-invalid: 0 70% 66%;
   }
 }
 

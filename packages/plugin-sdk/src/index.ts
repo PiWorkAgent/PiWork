@@ -72,6 +72,10 @@ interface IncomingMessage {
   payload?: unknown;
   /** message-action (protocol 9): the plugin's own message id. */
   messageId?: string;
+  /** panel-before-close (protocol 11). */
+  requestId?: string;
+  panelId?: string;
+  timeoutMs?: number;
 }
 
 // ── Public API ───────────────────────────────────────────────────────────
@@ -286,6 +290,18 @@ export interface PluginHandlers {
   ): void | Promise<void>;
 
   /**
+   * The host is about to close one of this plugin's tabs (protocol 11).
+   * Return `false` to veto — an editor with an unsaved buffer asks its user
+   * here. No handler means allow. A thrown error is treated as a veto, and a
+   * timeout is a veto too, so unsaved work is never silently discarded.
+   */
+  onPanelBeforeClose?(
+    panelId: string,
+    tabId: string,
+    ctx: PluginContext,
+  ): boolean | Promise<boolean>;
+
+  /**
    * The agent called one of this plugin's tools.
    *
    * `call.sessionId` is the calling conversation's session key, when the call
@@ -319,6 +335,10 @@ export interface PluginHandlers {
    *   agent run (success, abort or error).
    * - `browser.urlChanged` / `browser.tabOpened` — browser permission only.
    * - `voice.playback` — `{ key, playing }`, voice permission only.
+   * - `file.changed` — `FileChangedEvent`, plugins with the `workspace.files`
+   *   permission only. Fired for agent edits, checkpoint reverts, renames and
+   *   workspace writes; an open editor reloads a clean buffer or raises its
+   *   conflict bar.
    */
   onHostEvent?(event: string, data: unknown, ctx: PluginContext): void;
   /**
@@ -803,6 +823,30 @@ export function plugin(handlers: PluginHandlers): void {
           log('error', `host event "${String(msg.event)}" handler threw: ${describe(err)}`);
         }
         break;
+
+      case 'panel-before-close': {
+        const requestId = msg.requestId ?? '';
+        if (!handlers.onPanelBeforeClose) {
+          post({ type: 'panel-before-close-result', requestId, allow: true });
+          break;
+        }
+        Promise.resolve(
+          handlers.onPanelBeforeClose(msg.panelId ?? '', msg.tabId ?? '', ctx),
+        )
+          .then((allow) =>
+            post({ type: 'panel-before-close-result', requestId, allow: allow !== false }),
+          )
+          .catch((err) => {
+            log('error', `onPanelBeforeClose threw: ${describe(err)}`);
+            post({
+              type: 'panel-before-close-result',
+              requestId,
+              allow: false,
+              reason: describe(err),
+            });
+          });
+        break;
+      }
 
       case 'card-event': {
         if (!handlers.onCardEvent) {

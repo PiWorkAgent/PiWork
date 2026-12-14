@@ -1,0 +1,36 @@
+{
+  "name": "piwork-plugin-editor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PiWork 首方代码编辑器插件（开发期脚手架）",
+  "type": "module",
+  "scripts": {
+    "build": "npm run build:backend && npm run build:ui",
+    "build:backend": "esbuild src/backend/index.ts --bundle --platform=node --format=esm --outfile=dist/backend.mjs",
+    "build:ui": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/language-data": "^6.5.2",
+    "@codemirror/lint": "^6.9.8",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
+    "@lezer/highlight": "^1.2.5",
+    "@pi/plugin-sdk": "file:../../packages/plugin-sdk",
+    "codemirror": "^6.0.2",
+    "pyright": "^1.1.414",
+    "typescript": "^5.9.3",
+    "typescript-language-server": "^6.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.3",
+    "esbuild": "^0.28.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.0"
+  }
+}

@@ -14,6 +14,7 @@ import {
 } from 'fs';
 import { readdir, stat } from 'fs/promises';
 import { join, extname, basename, dirname, isAbsolute, relative, resolve, sep } from 'path';
+import { isTextPath } from '@pi/types';
 import ExcelJS from 'exceljs';
 import AdmZip from 'adm-zip';
 
@@ -66,18 +67,6 @@ const LANGUAGE_MAP: Record<string, string> = {
   '.xml': 'xml',
   '.sql': 'sql',
 };
-
-const BINARY_EXTENSIONS = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.ico', '.webp', '.svg', '.tiff', '.tif',
-  '.pdf',
-  '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
-  '.zip', '.tar', '.gz', '.bz2', '.xz', '.7z', '.rar',
-  '.mp3', '.wav', '.ogg', '.flac', '.aac', '.m4a',
-  '.mp4', '.avi', '.mov', '.wmv', '.mkv', '.webm',
-  '.woff', '.woff2', '.ttf', '.otf', '.eot',
-  '.exe', '.dll', '.so', '.dylib',
-  '.bin', '.dat', '.db', '.sqlite', '.sqlite3',
-]);
 
 const MIME_TYPE_MAP: Record<string, string> = {
   '.png': 'image/png',
@@ -241,7 +230,7 @@ export function createRealFileService(): FileService {
 
     async read(_workspaceId: string, filePath: string): Promise<FileContent> {
       const ext = extname(filePath).toLowerCase();
-      const isBinary = BINARY_EXTENSIONS.has(ext);
+      const isBinary = !isTextPath(filePath);
       const stat = statSync(filePath);
 
       if (isBinary) {

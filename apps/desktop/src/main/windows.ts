@@ -125,6 +125,25 @@ export class WindowRegistry implements BrowserRouter {
       timer: NodeJS.Timeout;
     }
   >();
+  /**
+   * Quit / window-close confirmations waiting on a renderer. The renderer
+   * owns the right column and therefore knows which plugin tabs are open —
+   * buffers only a plugin's `panel.beforeClose` callback can vouch for.
+   */
+  private closeConfirmWaiters = new Map<
+    string,
+    {
+      ctx: WindowContext;
+      resolve: (allow: boolean) => void;
+      timer: NodeJS.Timeout;
+    }
+  >();
+  /**
+   * One confirmation per window at a time: a close and a quit arriving
+   * together must produce one round trip, not two (two would ask every
+   * plugin tab, and show its dialog, twice).
+   */
+  private closeConfirmInFlight = new Map<number, Promise<boolean>>();
   private nextWindowId = 1;
   private system: PluginSystem | null = null;
   private hooks: WindowHooks = {};
@@ -282,6 +301,21 @@ export class WindowRegistry implements BrowserRouter {
 
     win.on('focus', () => this.handleFocus(ctx));
     win.on('closed', () => this.destroy(ctx));
+
+    // Closing a window — red button, Cmd+W, the title bar's ✕ — destroys its
+    // plugin pages, so unsaved buffers must be asked about first. The prompt
+    // is skipped when the app-level quit check already ran (`quitting`), and
+    // when the renderer itself is gone (nothing left to ask).
+    let closeAllowed = false;
+    win.on('close', (event) => {
+      if (closeAllowed || this.quitting || win.webContents.isDestroyed()) return;
+      event.preventDefault();
+      void this.confirmWindowClose(ctx).then((allow) => {
+        if (!allow || ctx.win.isDestroyed()) return;
+        closeAllowed = true;
+        ctx.win.close();
+      });
+    });
     // Geometry changes are saved debounced; the final save runs on close
     // (through destroy) and on quit (prepareToQuit).
     win.on('move', () => this.scheduleSave());
@@ -394,6 +428,14 @@ export class WindowRegistry implements BrowserRouter {
       this.uiCommandWaiters.delete(requestId);
       waiter.resolve({ ok: false, error: '窗口已关闭' });
     }
+    for (const [requestId, waiter] of [...this.closeConfirmWaiters]) {
+      if (waiter.ctx.windowId !== ctx.windowId) continue;
+      clearTimeout(waiter.timer);
+      this.closeConfirmWaiters.delete(requestId);
+      // The window is already gone; letting a queued close proceed is moot.
+      waiter.resolve(true);
+    }
+    this.closeConfirmInFlight.delete(ctx.windowId);
 
     const sessions = new Set<string>();
     if (ctx.activeSessionId) sessions.add(ctx.activeSessionId);
@@ -663,6 +705,67 @@ export class WindowRegistry implements BrowserRouter {
         command,
       });
     });
+  }
+
+  // ── quit / window-close confirmation ──
+
+  /**
+   * Is it OK to close this window? Asks its renderer, which runs every open
+   * plugin tab through `panel.beforeClose` (one dialog at a time) and answers
+   * with the aggregate.
+   *
+   * A renderer that never answers allows after the timeout: a wedged renderer
+   * must not make the app unquittable. A wedged *plugin backend* is covered
+   * one level down — its beforeClose denies on timeout, and the renderer
+   * forwards that deny well before this deadline.
+   */
+  confirmWindowClose(ctx: WindowContext, timeoutMs = 45_000): Promise<boolean> {
+    if (ctx.win.isDestroyed() || ctx.win.webContents.isDestroyed()) return Promise.resolve(true);
+    const pending = this.closeConfirmInFlight.get(ctx.windowId);
+    if (pending) return pending;
+    const requestId = randomUUID();
+    const promise = new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        this.closeConfirmWaiters.delete(requestId);
+        resolve(true);
+      }, timeoutMs);
+      this.closeConfirmWaiters.set(requestId, { ctx, resolve, timer });
+      this.send(ctx.win, 'pi:app:confirm-close', { requestId });
+    });
+    this.closeConfirmInFlight.set(ctx.windowId, promise);
+    void promise.finally(() => {
+      if (this.closeConfirmInFlight.get(ctx.windowId) === promise) {
+        this.closeConfirmInFlight.delete(ctx.windowId);
+      }
+    });
+    return promise;
+  }
+
+  /** A renderer answered a close confirmation; ignore late replies and impostors. */
+  resolveCloseConfirm(windowId: number, payload: unknown): void {
+    const p = payload as { requestId?: unknown; allow?: unknown } | null;
+    const requestId = typeof p?.requestId === 'string' ? p.requestId : '';
+    const waiter = this.closeConfirmWaiters.get(requestId);
+    if (!waiter || waiter.ctx.windowId !== windowId) return;
+    this.closeConfirmWaiters.delete(requestId);
+    clearTimeout(waiter.timer);
+    waiter.resolve(p?.allow !== false);
+  }
+
+  /**
+   * Every window in turn. A refusal stops the pass and brings that window to
+   * the front, so the user sees the dialog that needs answering.
+   */
+  async confirmAllWindowsClose(): Promise<boolean> {
+    for (const ctx of this.all()) {
+      if (ctx.win.isDestroyed()) continue;
+      const allow = await this.confirmWindowClose(ctx);
+      if (!allow) {
+        this.focus(ctx.windowId);
+        return false;
+      }
+    }
+    return true;
   }
 
   /** A renderer answered a UI command; ignore late replies and impostors. */

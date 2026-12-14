@@ -14,9 +14,10 @@ export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider, TOOLTIP_DISMI
 export { Popover, PopoverTrigger, PopoverContent } from './components/ui/popover';
 export { Select, SelectGroup, SelectValue, SelectTrigger, SelectContent, SelectLabel, SelectItem, SelectSeparator, SelectScrollUpButton, SelectScrollDownButton } from './components/ui/select';
 
-export { cn, isTextEditableFile, isPreviewableInRightPanel, openWithSystemApp } from './lib/utils';
+export { cn, isTextEditableFile, openWithSystemApp } from './lib/utils';
 export { openDroppedPaths } from './lib/open-dropped';
 export { panelSnapshotFor } from './lib/panel-snapshot';
+export { allowWindowClose, installQuitGuard } from './lib/quit-guard';
 export { executeUiCommand, installUiCommandBridge } from './lib/ui-commands';
 export type { UiCommandContext } from './lib/ui-commands';
 

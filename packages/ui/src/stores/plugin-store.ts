@@ -11,6 +11,8 @@ import type {
 } from '@pi/types';
 import { comparePluginVersions } from '@pi/types';
 import { t } from '@/i18n';
+import { pluginTabKeys } from '@/lib/plugin-lifecycle';
+import { usePanelStore } from './panel-store';
 
 /** Minimal typed view of the preload bridge (no-op on the web build). */
 export interface PluginMarketBridge {
@@ -26,6 +28,8 @@ export interface PluginMarketBridge {
   /** Put an upgraded plugin's previous version back. */
   rollback: (pluginId: string) => Promise<{ ok: boolean; error?: string }>;
   setEnabled: (pluginId: string, enabled: boolean) => Promise<{ ok: boolean; error?: string }>;
+  /** Reinstall the bundled first-party plugin(s); no id = all of them. */
+  restoreDefault: (pluginId?: string) => Promise<{ ok: boolean; error?: string; pluginIds?: string[] }>;
   /** README of a market entry, read from its GitHub release tag in main. */
   readme: (pluginId: string, lang?: 'zh' | 'en') => Promise<PluginReadmeResult>;
 }
@@ -142,6 +146,8 @@ export interface PluginStoreState {
    */
   rollbackPlugin: (pluginId: string) => Promise<boolean>;
   setPluginEnabled: (pluginId: string, enabled: boolean) => Promise<boolean>;
+  /** Reinstall the bundled first-party plugin(s) — 恢复默认插件. */
+  restoreDefaultPlugin: (pluginId?: string) => Promise<{ ok: boolean; error?: string }>;
   /** Abort an in-flight download (plugin center's 取消). */
   cancelInstall: (pluginId: string) => Promise<void>;
   setInstallPhase: (pluginId: string, phase: InstallPhase | undefined) => void;
@@ -180,6 +186,20 @@ export function updatablePlugins(
 
 export function countPluginUpdates(installed: PluginInfo[], catalog: MarketEntry[]): number {
   return updatablePlugins(installed, catalog).size;
+}
+
+/**
+ * Close a plugin's open tabs through the normal close path, so each backend's
+ * `beforeClose` (unsaved editor buffers) gets its say. One veto aborts the
+ * whole operation — the caller must not disable, replace or remove code while
+ * a tab it could not close is still holding unsaved work.
+ */
+async function closePluginTabs(pluginId: string): Promise<boolean> {
+  const tabs = pluginTabKeys(usePanelStore.getState().openPanelIds, pluginId);
+  for (const { region, key } of tabs) {
+    if (!(await usePanelStore.getState().requestCloseTab(region, key))) return false;
+  }
+  return true;
 }
 
 async function refreshInstalled(set: (partial: Partial<PluginStoreState>) => void): Promise<void> {
@@ -316,6 +336,15 @@ export const usePluginStore = create<PluginStoreState>()((set, get) => ({
   installPlugin: async (pluginId) => {
     const bridge = getPluginBridge();
     if (!bridge) return false;
+    // Replacing a plugin's code restarts its backend; a tab holding an
+    // unsaved buffer gets no chance to save afterwards. Close first and let
+    // the plugin's beforeClose veto.
+    if (!(await closePluginTabs(pluginId))) {
+      set((s) => ({
+        marketErrors: { ...s.marketErrors, [pluginId]: t('有未保存的改动，已取消操作') },
+      }));
+      return false;
+    }
     set((s) => {
       const progress = { ...s.installProgress };
       delete progress[pluginId];
@@ -417,6 +446,15 @@ export const usePluginStore = create<PluginStoreState>()((set, get) => ({
   uninstallPlugin: async (pluginId, keepData = true) => {
     const bridge = getPluginBridge();
     if (!bridge) return false;
+    // A retry starts from a clean slate: the previous veto's red row is about
+    // the last attempt, not this one.
+    set((s) => ({ marketErrors: { ...s.marketErrors, [pluginId]: undefined } }));
+    if (!(await closePluginTabs(pluginId))) {
+      set((s) => ({
+        marketErrors: { ...s.marketErrors, [pluginId]: t('有未保存的改动，已取消操作') },
+      }));
+      return false;
+    }
     const res = await bridge.market.uninstall(pluginId, keepData);
     if (!res.ok && res.error) {
       set((s) => ({ marketErrors: { ...s.marketErrors, [pluginId]: res.error } }));
@@ -429,6 +467,13 @@ export const usePluginStore = create<PluginStoreState>()((set, get) => ({
   rollbackPlugin: async (pluginId) => {
     const bridge = getPluginBridge();
     if (!bridge) return false;
+    set((s) => ({ marketErrors: { ...s.marketErrors, [pluginId]: undefined } }));
+    if (!(await closePluginTabs(pluginId))) {
+      set((s) => ({
+        marketErrors: { ...s.marketErrors, [pluginId]: t('有未保存的改动，已取消操作') },
+      }));
+      return false;
+    }
     const res = await bridge.market.rollback(pluginId);
     if (!res.ok && res.error) {
       set((s) => ({ marketErrors: { ...s.marketErrors, [pluginId]: res.error } }));
@@ -440,12 +485,34 @@ export const usePluginStore = create<PluginStoreState>()((set, get) => ({
   setPluginEnabled: async (pluginId, enabled) => {
     const bridge = getPluginBridge();
     if (!bridge) return false;
+    set((s) => ({ marketErrors: { ...s.marketErrors, [pluginId]: undefined } }));
+    // Disabling kills the backend; an editor tab with unsaved work must be
+    // asked first (and can veto). Enabling has no tabs yet.
+    if (!enabled && !(await closePluginTabs(pluginId))) {
+      set((s) => ({
+        marketErrors: { ...s.marketErrors, [pluginId]: t('有未保存的改动，已取消操作') },
+      }));
+      return false;
+    }
     const res = await bridge.market.setEnabled(pluginId, enabled);
     if (!res.ok && res.error) {
       set((s) => ({ marketErrors: { ...s.marketErrors, [pluginId]: res.error } }));
     }
     await get().loadPlugins();
     return res.ok;
+  },
+
+  restoreDefaultPlugin: async (pluginId) => {
+    const bridge = getPluginBridge();
+    if (!bridge) return { ok: false, error: t('当前环境不支持插件市场') };
+    if (pluginId) set((s) => ({ marketErrors: { ...s.marketErrors, [pluginId]: undefined } }));
+    try {
+      const res = await bridge.market.restoreDefault(pluginId);
+      await get().loadPlugins();
+      return res;
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
   },
 
   setInstallPhase: (pluginId, phase) =>

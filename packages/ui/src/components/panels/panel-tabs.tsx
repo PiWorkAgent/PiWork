@@ -77,7 +77,7 @@ export function PanelTabs({ region = 'right' }: { region?: PanelRegion }) {
   const tabTitles = usePanelStore((s) => s.tabTitles);
   const groups = usePanelStore((s) => s.splitGroups[region]);
   const openPanel = usePanelStore((s) => s.openPanel);
-  const closeTab = usePanelStore((s) => s.closeTab);
+  const requestCloseTab = usePanelStore((s) => s.requestCloseTab);
   const splitTab = usePanelStore((s) => s.splitTab);
   const setFocused = usePanelStore((s) => s.setFocused);
   const setTabOrder = usePanelStore((s) => s.setTabOrder);
@@ -310,7 +310,7 @@ export function PanelTabs({ region = 'right' }: { region?: PanelRegion }) {
                   badge={runtime[panel.id]?.badge}
                   pending={runtime[panel.id]?.pending}
                   onClick={() => setFocused(region, key)}
-                  onClose={() => closeTab(region, key)}
+                  onClose={() => void requestCloseTab(region, key)}
                   onSplit={() => splitTab(region, key)}
                   onDragStart={(e) => {
                     setDragId(key);
@@ -385,7 +385,7 @@ function SplitTabHeader({
   const runtime = usePanelStore((s) => s.runtime);
   const pluginUpdates = usePluginStore((s) => countPluginUpdates(s.installed, s.catalog));
   const setFocused = usePanelStore((s) => s.setFocused);
-  const closeTab = usePanelStore((s) => s.closeTab);
+  const requestCloseTab = usePanelStore((s) => s.requestCloseTab);
   const splitTab = usePanelStore((s) => s.splitTab);
   const addTabToGroup = usePanelStore((s) => s.addTabToGroup);
   const moveTabBetweenGroups = usePanelStore((s) => s.moveTabBetweenGroups);
@@ -515,7 +515,7 @@ function SplitTabHeader({
                           badge={runtime[panel.id]?.badge}
                           pending={runtime[panel.id]?.pending}
                           onClick={() => setFocused(region, key)}
-                          onClose={() => closeTab(region, key)}
+                          onClose={() => void requestCloseTab(region, key)}
                           onSplit={() => splitTab(region, key)}
                           onDragStart={(e) => {
                             setDragId(key);

@@ -410,6 +410,9 @@ const pluginBridge = (() => {
         ipcRenderer.invoke('pi:plugin:rollback', { pluginId }),
       setEnabled: (pluginId: string, enabled: boolean): Promise<{ ok: boolean; error?: string }> =>
         ipcRenderer.invoke('pi:plugin:set-enabled', { pluginId, enabled }),
+      /** Reinstall the bundled first-party plugin(s); no id = all of them. */
+      restoreDefault: (pluginId?: string): Promise<{ ok: boolean; error?: string; pluginIds?: string[] }> =>
+        ipcRenderer.invoke('pi:plugin:restore-default', { pluginId }),
     },
     findPreview: (path: string): Promise<{ panelId: string | null }> =>
       ipcRenderer.invoke('pi:plugin:find-preview', { path }),

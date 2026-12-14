@@ -10,7 +10,7 @@ import type {
   UiStateSnapshot,
   UiWorkspaceSummary,
 } from '@pi/types';
-import { useUIStore, openPreviewFile } from '@/stores/ui-store';
+import { useUIStore, openFileInWorkspace } from '@/stores/ui-store';
 import { usePanelStore, panelIdOfTab } from '@/stores/panel-store';
 import { useThemeStore } from '@/stores/theme-store';
 import { useLanguageStore } from '@/i18n';
@@ -560,7 +560,7 @@ async function closePanel(options: { panelId?: string; tabKey?: string }): Promi
       await clickElement(clickTarget);
       clicked += 1;
     } else {
-      usePanelStore.getState().closeTab(region, key);
+      await usePanelStore.getState().requestCloseTab(region, key);
     }
   }
   return {
@@ -794,7 +794,7 @@ export async function executeUiCommand(
       return splitPanel(command.tabKey);
 
     case 'file.open': {
-      await openPreviewFile(command.path);
+      await openFileInWorkspace(command.path);
       return { ok: true, via: 'state', summary: `已打开「${command.path}」。` };
     }
 
