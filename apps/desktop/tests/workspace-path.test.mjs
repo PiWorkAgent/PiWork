@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   assertInsideWorkspace,
@@ -39,8 +39,10 @@ test('isWithin understands both separators and the prefix trap', () => {
 });
 
 test('relative paths resolve against the workspace', () => {
-  assert.equal(resolveWorkspacePath('/ws', 'src/a.ts'), '/ws/src/a.ts');
-  assert.equal(resolveWorkspacePath('/ws', '/abs/a.ts'), '/abs/a.ts');
+  // Build the expected value with the platform's own path rules: on Windows
+  // `/ws` resolves onto the current drive and uses backslashes.
+  assert.equal(resolveWorkspacePath('/ws', 'src/a.ts'), resolve('/ws', 'src/a.ts'));
+  assert.equal(resolveWorkspacePath('/ws', '/abs/a.ts'), resolve('/abs/a.ts'));
 });
 
 test('inside paths pass, including files that do not exist yet', (t) => {
