@@ -91,4 +91,4 @@ interface PluginContext {
 
 ## 文档
 
-完整的插件开发规范（manifest 字段、面板 API、发布流程）见 [PiWork-Plugin-Docs](https://github.com/PiWorkAgent/PiWork-Plugin-Docs/blob/main/docs/plugin-dev-guide.md)，也可以在 PiWork 客户端的「插件开发文档」面板里阅读。脚手架模板在主仓库的 [`templates/connector-plugin`](https://github.com/PiWorkAgent/PiWork/tree/main/templates/connector-plugin)。
+完整的插件开发规范（manifest 字段、面板 API、发布流程）见 [PiWork-Plugin-Docs](https://github.com/PiWorkAgent/PiWork-Plugin-Docs/blob/main/docs/plugin-dev-guide.md)，也可以在 PiWork 客户端的「插件开发文档」面板里阅读。写新插件时可以从任意官方插件仓库（如 [PiWork-Plugin-Tasks](https://github.com/PiWorkAgent/PiWork-Plugin-Tasks)）复制一份作为起点。

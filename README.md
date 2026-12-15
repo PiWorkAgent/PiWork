@@ -105,7 +105,6 @@ PiWork/
 │   ├── ui/               # 共享 UI 组件库 (布局、聊天、预览等)
 │   └── plugin-sdk/       # 插件后端 SDK（npm: @weiqun789/plugin-sdk）
 ├── scripts/              # setup / dev-plugin / fetch-market 等辅助脚本
-├── templates/            # 插件脚手架（连接器插件）
 ├── pnpm-workspace.yaml
 └── turbo.json
 ```

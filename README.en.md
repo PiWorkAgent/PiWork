@@ -100,7 +100,6 @@ PiWork/
 │   ├── ui/               # Shared UI component library (layout, chat, previews, …)
 │   └── plugin-sdk/       # Plugin backend SDK (npm: @weiqun789/plugin-sdk)
 ├── scripts/              # setup / dev-plugin / fetch-market helpers
-├── templates/            # Plugin scaffold (connector plugins)
 ├── pnpm-workspace.yaml
 └── turbo.json
 ```
