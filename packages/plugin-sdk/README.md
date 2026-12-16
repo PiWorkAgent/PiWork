@@ -27,7 +27,7 @@ plugin({
 ```json
 {
   "dependencies": {
-    "@pi/plugin-sdk": "npm:@weiqun789/plugin-sdk@^0.1.0"
+    "@pi/plugin-sdk": "npm:@weiqun789/plugin-sdk@^0.3.0"
   }
 }
 ```
