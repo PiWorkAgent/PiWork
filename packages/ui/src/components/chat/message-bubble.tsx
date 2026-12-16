@@ -13,11 +13,6 @@ import { FileBlockDisplay } from './file-block-display';
 import { SpeakButton } from './speak-button';
 import { extractAppendedQuotes } from '@/lib/quote-helpers';
 import { Button } from '@/components/ui/button';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
 import { useComposerStore } from '@/stores/composer-store';
 
 interface MessageBubbleProps {
@@ -387,49 +382,37 @@ function MessageBubbleImpl({
               of N, and the arrows show the others. */}
           {message.branch && message.branch.count > 1 && (
             <div className="flex items-center gap-0.5 text-[0.625rem] text-muted-foreground/60 tabular-nums">
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    className="h-5 w-5 text-muted-foreground/50 hover:text-foreground"
-                    disabled={branchSwitchingDisabled || message.branch.index === 0}
-                    onClick={() => onSwitchBranch?.(message.branch!.targets[message.branch!.index - 1])}
-                    aria-label={t('上一个版本')}
-                  >
-                    <ChevronLeft className="h-3 w-3" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">{t('上一个版本')}</TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="cursor-default">
-                    {message.branch.index + 1}/{message.branch.count}
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">
-                  {t('第 {index} 版，共 {count} 版', {
-                    index: message.branch.index + 1,
-                    count: message.branch.count,
-                  })}
-                </TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    className="h-5 w-5 text-muted-foreground/50 hover:text-foreground"
-                    disabled={branchSwitchingDisabled || message.branch.index === message.branch.count - 1}
-                    onClick={() => onSwitchBranch?.(message.branch!.targets[message.branch!.index + 1])}
-                    aria-label={t('下一个版本')}
-                  >
-                    <ChevronRight className="h-3 w-3" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">{t('下一个版本')}</TooltipContent>
-              </Tooltip>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="h-5 w-5 text-muted-foreground/50 hover:text-foreground"
+                disabled={branchSwitchingDisabled || message.branch.index === 0}
+                onClick={() => onSwitchBranch?.(message.branch!.targets[message.branch!.index - 1])}
+                aria-label={t('上一个版本')}
+                title={t('上一个版本')}
+              >
+                <ChevronLeft className="h-3 w-3" />
+              </Button>
+              <span
+                className="cursor-default"
+                title={t('第 {index} 版，共 {count} 版', {
+                  index: message.branch.index + 1,
+                  count: message.branch.count,
+                })}
+              >
+                {message.branch.index + 1}/{message.branch.count}
+              </span>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="h-5 w-5 text-muted-foreground/50 hover:text-foreground"
+                disabled={branchSwitchingDisabled || message.branch.index === message.branch.count - 1}
+                onClick={() => onSwitchBranch?.(message.branch!.targets[message.branch!.index + 1])}
+                aria-label={t('下一个版本')}
+                title={t('下一个版本')}
+              >
+                <ChevronRight className="h-3 w-3" />
+              </Button>
             </div>
           )}
           <span className="text-[0.625rem] text-muted-foreground/50 tabular-nums">
@@ -447,78 +430,57 @@ function MessageBubbleImpl({
               'flex items-center gap-0.5 transition-opacity',
               'opacity-0 group-hover:opacity-100',
             )}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    className="h-5 w-5 text-muted-foreground/50 hover:text-foreground"
-                    onClick={handleCopy}
-                    aria-label={copied ? t('已复制！') : t('复制')}
-                  >
-                    {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">{copied ? t('已复制！') : t('复制')}</TooltipContent>
-              </Tooltip>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="h-5 w-5 text-muted-foreground/50 hover:text-foreground"
+                onClick={handleCopy}
+                aria-label={copied ? t('已复制！') : t('复制')}
+                title={copied ? t('已复制！') : t('复制')}
+              >
+                {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+              </Button>
               {isAssistant && (
                 <SpeakButton messageId={message.id} text={message.content} />
               )}
               {isAssistant && showRegenerate && onRegenerate && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="h-5 w-5 text-muted-foreground/50 hover:text-foreground"
-                      onClick={() => onRegenerate(message)}
-                      disabled={branchSwitchingDisabled}
-                      aria-label={t('重新生成本轮回答')}
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">{t('重新生成本轮回答')}</TooltipContent>
-                </Tooltip>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="h-5 w-5 text-muted-foreground/50 hover:text-foreground"
+                  onClick={() => onRegenerate(message)}
+                  disabled={branchSwitchingDisabled}
+                  aria-label={t('重新生成本轮回答')}
+                  title={t('重新生成本轮回答')}
+                >
+                  <RotateCcw className="h-3 w-3" />
+                </Button>
               )}
               {isAssistant && showFork && onForkMessage && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="h-5 w-5 text-muted-foreground/50 hover:text-foreground"
-                      onClick={() => onForkMessage(message)}
-                      disabled={branchSwitchingDisabled || forking}
-                      aria-label={t('从此回复创建分支')}
-                    >
-                      <GitBranch className="h-3 w-3" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">
-                    {t('从此回复创建分支')}
-                    <span className="mt-1 block text-[0.625rem] opacity-70">
-                      {t('分支会复制到这条回复为止的对话，原对话保持不变。')}
-                    </span>
-                  </TooltipContent>
-                </Tooltip>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="h-5 w-5 text-muted-foreground/50 hover:text-foreground"
+                  onClick={() => onForkMessage(message)}
+                  disabled={branchSwitchingDisabled || forking}
+                  aria-label={t('从此回复创建分支')}
+                  title={`${t('从此回复创建分支')}\n${t('分支会复制到这条回复为止的对话，原对话保持不变。')}`}
+                >
+                  <GitBranch className="h-3 w-3" />
+                </Button>
               )}
               {isUser && message.entryId && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="h-5 w-5 text-muted-foreground/50 hover:text-foreground"
-                      onClick={handleStartEdit}
-                      disabled={branchSwitchingDisabled}
-                      aria-label={t('编辑')}
-                    >
-                      <Pencil className="h-3 w-3" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">{t('编辑')}</TooltipContent>
-                </Tooltip>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="h-5 w-5 text-muted-foreground/50 hover:text-foreground"
+                  onClick={handleStartEdit}
+                  disabled={branchSwitchingDisabled}
+                  aria-label={t('编辑')}
+                  title={t('编辑')}
+                >
+                  <Pencil className="h-3 w-3" />
+                </Button>
               )}
             </div>
           )}
