@@ -1,4 +1,5 @@
 import type { Message } from './message.js';
+import type { ContextUsageInfo } from './usage.js';
 
 /**
  * The pi custom-entry type that records where the conversation was left.
@@ -30,6 +31,13 @@ export interface Session {
 
 export interface SessionWithMessages extends Session {
   messages: Message[];
+  /**
+   * Context-window occupancy as of the last response, computed from the
+   * persisted session so the usage bar can show it when a conversation is
+   * reopened without rerunning a turn. Absent when the conversation's model
+   * (or its context window) cannot be resolved.
+   */
+  contextUsage?: ContextUsageInfo;
 }
 
 export interface TreeNodeToolCall {

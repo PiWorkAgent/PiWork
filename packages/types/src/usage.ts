@@ -26,15 +26,22 @@ export interface SessionStatsInfo {
   contextUsage?: ContextUsageInfo;
 }
 
-/** Per-message timing metrics */
+/**
+ * Per-reply metrics for one assistant message (live stream only; not persisted).
+ *
+ * A UI message is one turn: a tool loop may run several model calls before it
+ * is complete. Every value here is accumulated over those calls, so it
+ * describes the whole reply and lines up with the message's `usage`
+ * (the output token count comes from that usage, not from a character
+ * estimate). Historical messages reload without timing data; their token count
+ * still comes from the persisted `usage`.
+ */
 export interface MessageTiming {
-  /** Estimated output tokens (content chars / 4) */
-  estTokens: number;
-  /** Tokens per second (output tokens / generation time in seconds) */
+  /** Tokens per second: output tokens / generation time in seconds */
   tps: number;
-  /** Thinking time from previous message end to this message start, in ms */
+  /** Time spent streaming thinking/reasoning blocks, in ms */
   thinkingTimeMs: number;
-  /** Generation time from message start to message end, in ms */
+  /** Time spent streaming model output, in ms */
   generationTimeMs: number;
 }
 

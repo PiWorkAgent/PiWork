@@ -12,6 +12,7 @@ import { extractThinkContent } from '../utils/think-parser.js';
 import { deleteFileWithMtimeGuard, writeFileWithMtimeGuard } from '../utils/safe-write.js';
 import { detectWrittenFiles } from '../utils/file-detection.js';
 import { pickToolResultDetails } from '../utils/tool-details.js';
+import { addTokenUsage, sdkUsageToTokenUsage } from '../utils/token-usage.js';
 import { migrateModelsConfig, modelCapabilitiesOf } from './config.js';
 
 /**
@@ -650,8 +651,6 @@ export function createRealChatService(
    * first) and are rebuilt the first time the run is idle again.
    */
   const staleSessions = new Set<string>();
-  // Track last message end time per session for thinking time calculation
-  const sessionTimings = new Map<string, number>();
 
   /**
    * Report a settled run to the host, exactly once.
@@ -724,21 +723,12 @@ export function createRealChatService(
     return undefined;
   }
 
-  /** Convert SDK Usage to our TokenUsage format */
-  function sdkUsageToTokenUsage(usage: any): TokenUsage {
-    return {
-      inputTokens: usage.input ?? 0,
-      outputTokens: usage.output ?? 0,
-      totalTokens: usage.totalTokens ?? (usage.input ?? 0) + (usage.output ?? 0),
-      cacheReadTokens: usage.cacheRead ?? 0,
-      cacheWriteTokens: usage.cacheWrite ?? 0,
-      cost: usage.cost?.total ?? 0,
-    };
-  }
-
   // extractThinkContent is imported from ../utils/think-parser.js
   // so the streaming adapter and the session loader share one implementation.
   // detectWrittenFiles and getMimeType are imported from ../utils/file-detection.js
+  // sdkUsageToTokenUsage / addTokenUsage are shared with the session loader
+  // (../utils/token-usage.js): a live reply and its reloaded copy must report
+  // the same usage.
 
   /**
    * Extensions to load for a workspace.
@@ -1680,10 +1670,17 @@ export function createRealChatService(
         }
       };
 
-      // Timing tracking
+      // Timing tracking. One UI message is one turn; a tool loop may run
+      // several model calls inside it, so usage and timings accumulate across
+      // the turn's assistant messages and are emitted as running totals. The
+      // results match the merged `usage` the session loader computes on
+      // reload.
       let messageStartTime = 0;
       let messageEndTime = 0;
-      let outputText = '';
+      let turnUsage: TokenUsage | undefined;
+      let turnGenerationMs = 0;
+      let turnThinkingMs = 0;
+      let thinkingStartedAt: number | null = null;
       let thinkingBlockId: string | null = null; // stable ID per message turn
       let textBlockId: string | null = null; // stable ID per message turn
       const toolStartTimes = new Map<string, number>();
@@ -1702,6 +1699,12 @@ export function createRealChatService(
         if (!streamActive) return;
         switch (event.type) {
           case 'message_start': {
+            // A previous message that never saw its thinking_end (abort, error)
+            // still owes its thinking time to the turn.
+            if (thinkingStartedAt !== null) {
+              turnThinkingMs += Date.now() - thinkingStartedAt;
+              thinkingStartedAt = null;
+            }
             messageStartTime = Date.now();
             thinkingBlockId = null; // reset for new turn
             textBlockId = null; // reset for new turn
@@ -1711,15 +1714,21 @@ export function createRealChatService(
             break;
           }
           case 'message_update': {
+            // Thought/reasoning blocks stream as their own phase; their wall
+            // clock is the only real "thinking time" the SDK exposes.
+            const assistantEvent = event.assistantMessageEvent;
+            if (assistantEvent?.type === 'thinking_start') {
+              thinkingStartedAt = Date.now();
+            } else if (assistantEvent?.type === 'thinking_end' && thinkingStartedAt !== null) {
+              turnThinkingMs += Date.now() - thinkingStartedAt;
+              thinkingStartedAt = null;
+            }
             const msg = event.message;
             if (msg && msg.content) {
               const content = msg.content;
               if (Array.isArray(content)) {
                 for (const [blockIndex, block] of content.entries()) {
                   if (block.type === 'text' && block.text) {
-                    // block.text carries the full accumulated text, not a delta.
-                    outputText = block.text;
-
                     // Extract <think>...</think> tags from text (Minimax, DeepSeek-R1).
                     // These models return thinking content as XML tags in the text stream
                     // rather than structured reasoning_content blocks.
@@ -1812,7 +1821,6 @@ export function createRealChatService(
                   }
                 }
               } else if (typeof content === 'string') {
-                outputText += content;
                 safeChunk({ type: 'text', content });
               }
             }
@@ -1964,32 +1972,31 @@ export function createRealChatService(
                 safeChunk({ type: 'custom_message', content: text, customType: endMsg.customType });
               }
             }
-            // Forward usage data from the completed message
-            const msgUsage = endMsg?.usage;
-            if (msgUsage) {
-              const tokenUsage = sdkUsageToTokenUsage(msgUsage);
-              safeChunk({ type: 'usage', usage: tokenUsage });
+            // Per-reply usage and timing, reported from completed assistant
+            // messages. A turn may contain several model calls (tool loop);
+            // the chunks carry running totals for the whole turn, matching the
+            // merged `usage` the session loader produces on reload.
+            if (endMsg?.role === 'assistant') {
+              if (thinkingStartedAt !== null) {
+                turnThinkingMs += messageEndTime - thinkingStartedAt;
+                thinkingStartedAt = null;
+              }
+              const callUsage = sdkUsageToTokenUsage(endMsg.usage);
+              if (callUsage) {
+                turnUsage = addTokenUsage(turnUsage, callUsage) ?? callUsage;
+                turnGenerationMs += Math.max(1, messageEndTime - messageStartTime);
+                const tps = turnUsage.outputTokens / (turnGenerationMs / 1000);
 
-              // Calculate per-message timing metrics
-              const prevEndTime = sessionTimings.get(sessionKey) ?? 0;
-              const thinkingTimeMs = prevEndTime > 0 ? Math.max(0, messageStartTime - prevEndTime) : 0;
-              const generationTimeMs = Math.max(1, messageEndTime - messageStartTime);
-              const outputTokens = tokenUsage.outputTokens || 0;
-              const estTokens = Math.ceil(outputText.length / 4);
-              const tps = outputTokens / (generationTimeMs / 1000);
-
-              safeChunk({
-                type: 'message_timing',
-                messageTiming: {
-                  estTokens,
-                  tps: Math.round(tps * 10) / 10,
-                  thinkingTimeMs,
-                  generationTimeMs,
-                },
-              });
-
-              // Update last message end time for this session
-              sessionTimings.set(sessionKey, messageEndTime);
+                safeChunk({ type: 'usage', usage: turnUsage });
+                safeChunk({
+                  type: 'message_timing',
+                  messageTiming: {
+                    tps: Math.round(tps * 10) / 10,
+                    thinkingTimeMs: turnThinkingMs,
+                    generationTimeMs: turnGenerationMs,
+                  },
+                });
+              }
             }
             break;
           }

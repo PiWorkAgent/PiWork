@@ -615,10 +615,27 @@ export const EN_MESSAGES = {
   放大: 'Zoom in',
   复制源码: 'Copy source',
   渲染失败: 'render error',
-  '预计输出 tokens（字符数 / 4）': 'Estimated output tokens (chars / 4)',
+  '输出 tokens（模型 API 实际用量，含思考与工具调用）':
+    'Output tokens (actual API usage, includes thinking and tool calls)',
   '思考耗时：{duration}': 'Thinking time: {duration}',
   '生成耗时：{duration}': 'Generation time: {duration}',
   '每秒 tokens：{value}': 'Tokens per second: {value}',
+  // ── Usage bar (session totals) ──
+  '输入 tokens（未缓存）：{value}': 'Input tokens (uncached): {value}',
+  '总输入（含缓存）：{value}': 'Total input (incl. cache): {value}',
+  '输出 tokens：{value}': 'Output tokens: {value}',
+  '缓存读取：{value}（占输入 {percent}%）': 'Cache read: {value} ({percent}% of input)',
+  '缓存写入：{value}': 'Cache write: {value}',
+  '上下文占用：{tokens} / {window}（{percent}%）': 'Context: {tokens} / {window} ({percent}%)',
+  // ── Model settings: context window / max output fields ──
+  上下文窗口: 'Context window',
+  '最大输出 tokens': 'Max output tokens',
+  '上下文 {value}': 'Context {value}',
+  '输出 {value}': 'Output {value}',
+  '上下文窗口：{value}': 'Context window: {value}',
+  '最大输出：{value}': 'Max output: {value}',
+  '从服务商列表点选会自动填入；留空使用默认值（上下文 {context} / 输出 {max}）。上下文窗口是上下文占用进度条的分母。':
+    'Filled in automatically when picking from the provider list; leave empty for the defaults (context {context} / output {max}). The context window is the denominator of the context occupancy bar.',
   'AI 正在思考…': 'AI is thinking…',
   思考过程: 'Thinking',
   出错了: 'Something went wrong',

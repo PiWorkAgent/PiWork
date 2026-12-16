@@ -1,8 +1,8 @@
 import { useState, useRef, useEffect, memo } from 'react';
-import type { Message, ContentBlock, ThinkingBlock as ThinkingBlockType, ToolCallBlock, ToolResultBlock, ImageBlock, FileBlock, MessageTiming } from '@pi/types';
+import type { Message, AssistantMessage, ContentBlock, ThinkingBlock as ThinkingBlockType, ToolCallBlock, ToolResultBlock, ImageBlock, FileBlock, MessageTiming, TokenUsage } from '@pi/types';
 import { cn } from '@/lib/utils';
 import { formatDuration } from '@/lib/format';
-import { Clock, Zap, FileText, Copy, Pencil, Check, ChevronLeft, ChevronRight, RotateCcw, GitBranch } from 'lucide-react';
+import { Clock, Zap, Hash, Play, Copy, Pencil, Check, ChevronLeft, ChevronRight, RotateCcw, GitBranch } from 'lucide-react';
 import { ThinkingBlock } from './thinking-block';
 import { useI18n } from '@/i18n';
 import { ToolCallDisplay } from './tool-call-display';
@@ -139,21 +139,32 @@ function renderBlocks(
   return elements;
 }
 
-/** Per-message metrics bar shown at bottom of assistant messages */
-function MessageMetrics({ timing, contentLength, isStreaming }: { timing?: MessageTiming; contentLength: number; isStreaming: boolean }) {
+/**
+ * Per-reply metrics bar shown at the bottom of assistant messages.
+ *
+ * Every number here comes from real data: the output token count is the
+ * model API's usage (summed over the tool-loop calls the turn made), and the
+ * timings are measured from the live stream (so they exist only for the
+ * reply that just ran). Nothing is estimated from character counts — a
+ * message without usage/timing shows no bar at all.
+ */
+function MessageMetrics({ timing, usage }: { timing?: MessageTiming; usage?: TokenUsage }) {
   const { t } = useI18n();
-  const estTokens = timing?.estTokens ?? Math.ceil(contentLength / 4);
-
-  // Only show real metrics if we have timing data; otherwise just est
-  if (!timing && isStreaming) return null;
+  const outputTokens = usage?.outputTokens ?? 0;
+  if (outputTokens <= 0 && !timing) return null;
 
   return (
     <div className="flex items-center gap-2 mt-0.5 text-[0.625rem] text-muted-foreground/50 tabular-nums">
-      {/* Estimated tokens */}
-      <span className="flex items-center gap-0.5" title={t('预计输出 tokens（字符数 / 4）')}>
-        <FileText className="h-2.5 w-2.5" />
-        ~{estTokens.toLocaleString()} t
-      </span>
+      {/* Output tokens (API usage, all model calls of this reply) */}
+      {outputTokens > 0 && (
+        <span
+          className="flex items-center gap-0.5"
+          title={t('输出 tokens（模型 API 实际用量，含思考与工具调用）')}
+        >
+          <Hash className="h-2.5 w-2.5" />
+          {outputTokens.toLocaleString()} t
+        </span>
+      )}
       {/* TPS */}
       {timing && timing.tps > 0 && (
         <span
@@ -184,7 +195,7 @@ function MessageMetrics({ timing, contentLength, isStreaming }: { timing?: Messa
             duration: formatDuration(timing.generationTimeMs),
           })}
         >
-          <span className="text-[0.5rem] leading-none">▸</span>
+          <Play className="h-2.5 w-2.5" />
           {formatDuration(timing.generationTimeMs)}
         </span>
       )}
@@ -427,8 +438,7 @@ function MessageBubbleImpl({
           {showMessageMetrics && (
             <MessageMetrics
               timing={messageTiming}
-              contentLength={message.content.length}
-              isStreaming={!!isStreaming}
+              usage={(message as AssistantMessage).usage}
             />
           )}
           {/* Hover action buttons: below content, near timestamp */}

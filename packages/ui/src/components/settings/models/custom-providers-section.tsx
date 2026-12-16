@@ -5,6 +5,11 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Separator } from '@/components/ui/separator';
 import { useI18n } from '@/i18n';
+import { formatTokenLimit } from '@/lib/format';
+
+// SDK defaults for a custom model that omits these fields (models.json schema).
+const DEFAULT_CONTEXT_WINDOW = 128_000;
+const DEFAULT_MAX_TOKENS = 16_384;
 
 interface CustomProvidersSectionProps {
   providers: Record<string, ProviderEntry>;
@@ -171,7 +176,18 @@ export function CustomProvidersSection({
                   <p className="py-2 text-xs text-muted-foreground">{t('还没有模型')}</p>
                 ) : (
                   <div className="space-y-1">
-                    {provider.models.map((model) => (
+                    {provider.models.map((model) => {
+                      const contextWindow = model.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
+                      const maxTokens = model.maxTokens ?? DEFAULT_MAX_TOKENS;
+                      const limitTitle = [
+                        t('上下文窗口：{value}', {
+                          value: `${contextWindow.toLocaleString()}${model.contextWindow == null ? ` (${t('默认')})` : ''}`,
+                        }),
+                        t('最大输出：{value}', {
+                          value: `${maxTokens.toLocaleString()}${model.maxTokens == null ? ` (${t('默认')})` : ''}`,
+                        }),
+                      ].join('\n');
+                      return (
                       <div
                         key={model.id}
                         className="flex items-center gap-1.5 rounded-md bg-muted/50 px-2 py-1.5 text-xs"
@@ -194,6 +210,14 @@ export function CustomProvidersSection({
                             </Badge>
                           )}
                         </div>
+                        <span
+                          className="shrink-0 whitespace-nowrap text-[0.625rem] tabular-nums text-muted-foreground"
+                          title={limitTitle}
+                        >
+                          {t('上下文 {value}', { value: formatTokenLimit(contextWindow) })}
+                          {' · '}
+                          {t('输出 {value}', { value: formatTokenLimit(maxTokens) })}
+                        </span>
                         <div className="flex shrink-0 items-center gap-0.5">
                           <Button
                             variant="ghost"
@@ -217,7 +241,8 @@ export function CustomProvidersSection({
                           </Button>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </CardContent>

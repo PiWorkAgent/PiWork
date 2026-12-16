@@ -12,6 +12,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { ErrorState } from '@/components/common/error-state';
 import { cn } from '@/lib/utils';
+import { formatTokenLimit } from '@/lib/format';
 import { useAuthProvidersQuery, hasAuthApi, AUTH_PROVIDERS_QUERY_KEY } from '@/lib/auth-client';
 import { toast } from '@/stores/toast-store';
 import {
@@ -89,6 +90,18 @@ function getModelInputType(model: ModelEntry): 'text' | 'multimodal' {
   if (input.includes('image')) return 'multimodal';
   return 'text';
 }
+
+/** Digits-only input for optional positive integers; empty clears the field (SDK default applies). */
+function parseOptionalInt(value: string): number | undefined {
+  const digits = value.replace(/\D/g, '');
+  if (!digits) return undefined;
+  const n = Number(digits);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+// The SDK defaults for a custom model that omits these fields (models.json schema).
+const DEFAULT_CONTEXT_WINDOW = 128_000;
+const DEFAULT_MAX_TOKENS = 16_384;
 
 /**
  * 模型 — providers and the models they make available.
@@ -431,8 +444,11 @@ export function ModelsSettingsPage() {
         ...d.data,
         id: model.id,
         name: model.name && model.name !== model.id ? model.name : model.id,
-        ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
-        ...(model.maxTokens ? { maxTokens: model.maxTokens } : {}),
+        // Copy the limits verbatim (including clearing them when the new
+        // pick does not advertise any) — the form fields show what the
+        // provider said, and the user can still edit them by hand.
+        contextWindow: model.contextWindow,
+        maxTokens: model.maxTokens,
         ...(model.input?.length ? { input: model.input } : {}),
       },
     }));
@@ -729,6 +745,15 @@ export function ModelsSettingsPage() {
                       modelDialog.editMode && model.id === modelDialog.originalId;
                     const isAdded =
                       !isCurrent && (remoteProvider?.models ?? []).some((m) => m.id === model.id);
+                    const limits = [
+                      model.contextWindow
+                        ? t('上下文 {value}', { value: model.contextWindow.toLocaleString() })
+                        : null,
+                      model.maxTokens
+                        ? t('输出 {value}', { value: model.maxTokens.toLocaleString() })
+                        : null,
+                    ].filter(Boolean).join(' · ');
+                    const showId = !!model.name && model.name !== model.id;
                     return (
                       <button
                         key={model.id}
@@ -740,14 +765,16 @@ export function ModelsSettingsPage() {
                           isAdded ? 'cursor-default opacity-60' : 'hover:bg-accent',
                         )}
                       >
-                        <span className="min-w-0 flex-1 truncate text-xs">
-                          {model.name ?? model.id}
-                        </span>
-                        {model.name && model.name !== model.id && (
-                          <span className="shrink-0 font-mono text-[0.625rem] text-muted-foreground">
-                            {model.id}
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-xs">
+                            {model.name ?? model.id}
                           </span>
-                        )}
+                          {(showId || limits) && (
+                            <span className="block truncate text-[0.625rem] text-muted-foreground">
+                              {[showId ? model.id : null, limits].filter(Boolean).join(' · ')}
+                            </span>
+                          )}
+                        </span>
                         {isCurrent ? (
                           <Badge variant="outline" className="shrink-0 text-[0.5625rem]">
                             {t('当前')}
@@ -827,6 +854,46 @@ export function ModelsSettingsPage() {
                 {t('视觉模型可以接收图片；语言模型只接收文本')}
               </p>
             </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor="modelContextWindow">{t('上下文窗口')}</Label>
+                <Input
+                  id="modelContextWindow"
+                  inputMode="numeric"
+                  className="tabular-nums"
+                  placeholder={String(DEFAULT_CONTEXT_WINDOW)}
+                  value={modelDialog.data.contextWindow ?? ''}
+                  onChange={(e) =>
+                    setModelDialog((d) => ({
+                      ...d,
+                      data: { ...d.data, contextWindow: parseOptionalInt(e.target.value) },
+                    }))
+                  }
+                />
+              </div>
+              <div>
+                <Label htmlFor="modelMaxTokens">{t('最大输出 tokens')}</Label>
+                <Input
+                  id="modelMaxTokens"
+                  inputMode="numeric"
+                  className="tabular-nums"
+                  placeholder={String(DEFAULT_MAX_TOKENS)}
+                  value={modelDialog.data.maxTokens ?? ''}
+                  onChange={(e) =>
+                    setModelDialog((d) => ({
+                      ...d,
+                      data: { ...d.data, maxTokens: parseOptionalInt(e.target.value) },
+                    }))
+                  }
+                />
+              </div>
+            </div>
+            <p className="-mt-1 text-[0.625rem] text-muted-foreground">
+              {t('从服务商列表点选会自动填入；留空使用默认值（上下文 {context} / 输出 {max}）。上下文窗口是上下文占用进度条的分母。', {
+                context: DEFAULT_CONTEXT_WINDOW.toLocaleString(),
+                max: DEFAULT_MAX_TOKENS.toLocaleString(),
+              })}
+            </p>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setModelDialog({ open: false, providerName: '', editMode: false, originalId: '', data: { ...DEFAULT_MODEL } })}>
