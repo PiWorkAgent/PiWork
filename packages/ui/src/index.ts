@@ -17,6 +17,11 @@ export { Select, SelectGroup, SelectValue, SelectTrigger, SelectContent, SelectL
 export { cn, isTextEditableFile, openWithSystemApp } from './lib/utils';
 export { openDroppedPaths } from './lib/open-dropped';
 export { panelSnapshotFor } from './lib/panel-snapshot';
+export { buildPanelLedgerSync } from './lib/panel-ledger';
+export {
+  drainPanelCloseReasons,
+  notePanelCloseReason,
+} from './lib/panel-close-reasons';
 export { allowWindowClose, installQuitGuard } from './lib/quit-guard';
 export { executeUiCommand, installUiCommandBridge } from './lib/ui-commands';
 export type { UiCommandContext } from './lib/ui-commands';

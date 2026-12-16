@@ -76,6 +76,11 @@ interface IncomingMessage {
   requestId?: string;
   panelId?: string;
   timeoutMs?: number;
+  /** Logical tab lifecycle (protocol 14). */
+  tab?: unknown;
+  tabs?: unknown;
+  info?: unknown;
+  level?: 'summary' | 'detail';
 }
 
 // ── Public API ───────────────────────────────────────────────────────────
@@ -96,6 +101,51 @@ export interface PanelMeta {
   tabId?: string;
   sessionId?: string;
   workspaceId?: string;
+}
+
+/** Model-visible summary state for one tab (protocol 14). */
+export interface TabState {
+  revision?: number;
+  summary?: string;
+  fields?: Record<string, string | number | boolean>;
+  resource?: string;
+  dirty?: boolean;
+  updatedAt?: number;
+}
+
+/** One logical host tab (protocol 14). */
+export interface TabInfo {
+  tabId: string;
+  panelId: string;
+  pluginId?: string;
+  title?: string;
+  resource?: string;
+  params?: Record<string, unknown>;
+  identity?: string;
+  sessionId?: string | null;
+  workspaceId?: string;
+  focused: boolean;
+  mounted?: boolean;
+  openedAt?: number;
+  updatedAt?: number;
+  state?: TabState;
+}
+
+/** Sent when one of this plugin's logical tabs is finally closed (protocol 14). */
+export interface TabClosedInfo {
+  tabId: string;
+  panelId: string;
+  pluginId?: string;
+  sessionId?: string | null;
+  workspaceId?: string;
+  closedAt: number;
+  reason: 'user' | 'agent' | 'window-close' | 'session-delete' | 'plugin-disabled' | 'uninstall';
+  last?: {
+    title?: string;
+    resource?: string;
+    params?: Record<string, unknown>;
+    state?: TabState;
+  };
 }
 
 /** Everything a handler needs from the host. */
@@ -143,6 +193,23 @@ export interface PluginContext {
   openPanel(panelId: string, options?: { focus?: boolean }): Promise<unknown>;
   /** Set (or clear, with null) the badge on a panel's rail button. */
   setBadge(panelId: string, badge: number | string | null): Promise<void>;
+  /**
+   * Publish model-visible summary state for one of this plugin's tabs
+   * (protocol 14). Each update replaces that tab's previous state; the host
+   * caps sizes, ignores stale revisions and clears it when the tab closes.
+   * Readable by the agent via panels_list / panels_read — not full content.
+   */
+  setTabState(params: {
+    panelId?: string;
+    tabId: string;
+    revision?: number;
+    summary?: string;
+    fields?: Record<string, string | number | boolean>;
+    resource?: string;
+    dirty?: boolean;
+  }): Promise<{ ok: boolean; revision?: number }>;
+  /** List this plugin's currently open logical tabs (protocol 14). */
+  listTabs(panelId?: string): Promise<TabInfo[]>;
   /**
    * Post a message into a conversation timeline.
    *
@@ -300,6 +367,37 @@ export interface PluginHandlers {
     tabId: string,
     ctx: PluginContext,
   ): boolean | Promise<boolean>;
+
+  /** A logical tab of this plugin appeared (protocol 14; may have no view yet). */
+  onTabOpened?(tab: TabInfo, ctx: PluginContext): void | Promise<void>;
+  /** A logical tab became the focused tab (protocol 14). */
+  onTabActivated?(tab: TabInfo, ctx: PluginContext): void | Promise<void>;
+  /** A logical tab lost focus (protocol 14; session switch is not a close). */
+  onTabDeactivated?(tab: TabInfo, ctx: PluginContext): void | Promise<void>;
+  /** A tab's title/resource/params/identity changed (protocol 14). */
+  onTabUpdated?(tab: TabInfo, ctx: PluginContext): void | Promise<void>;
+  /**
+   * The host closed a logical tab for good (protocol 14). Reliable: sent by
+   * the host even when the tab's view was hibernated or the backend restarted.
+   * `info.reason` says why; `info.last` carries the final state.
+   */
+  onTabClosed?(info: TabClosedInfo, ctx: PluginContext): void | Promise<void>;
+  /**
+   * Complete set of still-open tabs of this plugin, pushed after the backend
+   * starts/reconnects (protocol 14). Use it to reconcile per-tab state.
+   */
+  onTabSync?(tabs: TabInfo[], ctx: PluginContext): void | Promise<void>;
+  /**
+   * Describe one of this plugin's tabs on demand (protocol 14). `summary`
+   * may answer from cheap state; `detail` returns a bounded description /
+   * visible excerpt the agent asked for. Return a string or structured value.
+   */
+  onTabDescribe?(
+    panelId: string,
+    tabId: string,
+    level: 'summary' | 'detail',
+    ctx: PluginContext,
+  ): unknown | Promise<unknown>;
 
   /**
    * The agent called one of this plugin's tools.
@@ -523,6 +621,23 @@ export function plugin(handlers: PluginHandlers): void {
     },
     async setBadge(panelId: string, badge: number | string | null): Promise<void> {
       await ctx.call('panel.setStatus', { panelId, badge: badge ?? '' }).catch(() => {});
+    },
+    async setTabState(params): Promise<{ ok: boolean; revision?: number }> {
+      const result = await ctx.call<{ ok?: boolean; revision?: number }>('panel.setState', {
+        panelId: params.panelId,
+        tabId: params.tabId,
+        revision: params.revision,
+        summary: params.summary,
+        fields: params.fields,
+        resource: params.resource,
+        dirty: params.dirty,
+      });
+      return { ok: result?.ok !== false, ...(result?.revision !== undefined ? { revision: result.revision } : {}) };
+    },
+    async listTabs(panelId?: string): Promise<TabInfo[]> {
+      const tabs = await ctx.call<TabInfo[]>('panel.listTabs', { panelId });
+      const list = Array.isArray(tabs) ? tabs : [];
+      return panelId ? list.filter((tab) => tab.panelId === panelId) : list;
     },
     messages: {
       post: (params) =>
@@ -892,6 +1007,109 @@ export function plugin(handlers: PluginHandlers): void {
           )
           .catch((err) => {
             log('error', `message action "${String(msg.eventId)}" handler threw: ${describe(err)}`);
+          });
+        break;
+      }
+
+      case 'tab-sync': {
+        const tabs = Array.isArray(msg.tabs) ? (msg.tabs as TabInfo[]) : [];
+        for (const tab of tabs) {
+          if (tab?.tabId) {
+            tabMeta.set(tab.tabId, {
+              sessionId: tab.sessionId ?? undefined,
+              workspaceId: tab.workspaceId,
+            });
+          }
+        }
+        Promise.resolve()
+          .then(() => {
+            if (handlers.onTabSync) return handlers.onTabSync(tabs, ctx);
+            if (handlers.onTabOpened) {
+              return Promise.all(tabs.map((tab) => handlers.onTabOpened!(tab, ctx))).then(() => undefined);
+            }
+            return undefined;
+          })
+          .catch((err) => log('error', `onTabSync threw: ${describe(err)}`));
+        break;
+      }
+
+      case 'tab-opened':
+      case 'tab-activated':
+      case 'tab-deactivated':
+      case 'tab-updated': {
+        const tab = msg.tab as TabInfo | undefined;
+        if (!tab || !tab.tabId) break;
+        tabMeta.set(tab.tabId, {
+          sessionId: tab.sessionId ?? undefined,
+          workspaceId: tab.workspaceId,
+        });
+        const handler =
+          msg.type === 'tab-opened'
+            ? handlers.onTabOpened
+            : msg.type === 'tab-activated'
+              ? handlers.onTabActivated
+              : msg.type === 'tab-deactivated'
+                ? handlers.onTabDeactivated
+                : handlers.onTabUpdated;
+        if (!handler) break;
+        Promise.resolve()
+          .then(() => handler(tab, ctx))
+          .catch((err) => log('error', `${msg.type} handler threw: ${describe(err)}`));
+        break;
+      }
+
+      case 'tab-closed': {
+        const info = msg.info as TabClosedInfo | undefined;
+        if (!info) break;
+        if (info.tabId) tabMeta.delete(info.tabId);
+        if (!handlers.onTabClosed) break;
+        Promise.resolve()
+          .then(() => handlers.onTabClosed!(info, ctx))
+          .catch((err) => log('error', `onTabClosed threw: ${describe(err)}`));
+        break;
+      }
+
+      case 'tab-describe': {
+        const id = msg.id ?? '';
+        if (!booted) {
+          post({
+            type: 'tab-describe-result',
+            id,
+            error: 'tab-describe arrived before the host sent init',
+          });
+          break;
+        }
+        if (!handlers.onTabDescribe) {
+          post({
+            type: 'tab-describe-result',
+            id,
+            error: `this plugin has no onTabDescribe handler (asked for "${msg.tabId}")`,
+          });
+          break;
+        }
+        Promise.resolve()
+          .then(() =>
+            handlers.onTabDescribe!(
+              msg.panelId ?? '',
+              msg.tabId ?? '',
+              msg.level === 'detail' ? 'detail' : 'summary',
+              ctx,
+            ),
+          )
+          .then((result) => {
+            if (result === undefined) {
+              post({
+                type: 'tab-describe-result',
+                id,
+                error: 'onTabDescribe returned nothing',
+              });
+              return;
+            }
+            post({ type: 'tab-describe-result', id, result });
+          })
+          .catch((err) => {
+            log('error', `onTabDescribe threw: ${describe(err)}`);
+            post({ type: 'tab-describe-result', id, error: describe(err) });
           });
         break;
       }

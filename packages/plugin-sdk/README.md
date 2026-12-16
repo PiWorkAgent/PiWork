@@ -41,6 +41,12 @@ plugin({
 | `onEvent(panelId, event, data, ctx, meta)` | 面板事件，fire-and-forget |
 | `onPanelMounted(panelId, params, ctx, meta)` | 面板挂载完成，**首帧绘制在这里推**（`onInit` 时面板还不存在） |
 | `onPanelActivated(panelId, params, ctx, meta)` | 用户切到该标签页；多实例面板靠它跟踪"当前"对象 |
+| `onTabOpened(tab, ctx)` | 逻辑标签出现（协议 14；即使 view 还没挂载/处于休眠也会收到） |
+| `onTabActivated(tab, ctx)` / `onTabDeactivated(tab, ctx)` | 逻辑标签获得/失去焦点；切换会话不是关闭 |
+| `onTabUpdated(tab, ctx)` | 标签标题/资源/参数/identity 变化 |
+| `onTabClosed(info, ctx)` | 标签**最终关闭**（协议 14，由宿主登记簿保证送达；`info.reason` 说明原因） |
+| `onTabSync(tabs, ctx)` | 后端启动/重连时一次性推送当前所有仍打开的标签，用于对账 |
+| `onTabDescribe(panelId, tabId, level, ctx)` | 宿主按需读取标签状态/详情（`level: 'summary' | 'detail'`） |
 | `onTool(name, args, ctx, call)` | agent 调用本插件的工具；`call.sessionId` / `call.workspaceId` 用于按会话解析目标 |
 | `onCommand(name, args, ctx)` | 插件贡献的斜杠命令被执行 |
 | `onContextRequest(providerId, message, ctx)` | 消息发送前宿主请求注入上下文，返回文本 |
@@ -66,6 +72,11 @@ interface PluginContext {
 
   openPanel(panelId, { focus }?): Promise<unknown>;
   setBadge(panelId, badge): Promise<void>;
+
+  // 协议 14：发布某个标签的模型可见摘要状态（宿主限长、按 revision 覆盖）
+  setTabState({ panelId?, tabId, summary?, fields?, resource?, dirty?, revision? }): Promise<{ ok, revision? }>;
+  // 列出本插件当前仍打开的逻辑标签
+  listTabs(panelId?): Promise<TabInfo[]>;
 
   // 往会话时间线发消息。持久化、随会话回放，但默认不进模型上下文
   messages: {

@@ -92,6 +92,8 @@ export interface RegisterIpcHandlersOptions {
   onSessionDeleted?: (sessionId: string) => void;
   /** MCP servers — see RealChatServiceOptions.mcp. */
   mcp?: RealChatServiceOptions['mcp'];
+  /** Ephemeral ambient context before each LLM call (right-column ledger). */
+  panelContextProvider?: RealChatServiceOptions['panelContextProvider'];
   /** Workspace file map (settings/status/IPC); the index itself lives in main. */
   fileIndex?: FileIndexIpc;
 }
@@ -144,6 +146,7 @@ export function registerIpcHandlers(
     onRunSettled: options?.onRunSettled,
     getGlobalDisabledTools: options?.getGlobalDisabledTools,
     mcp: options?.mcp,
+    panelContextProvider: options?.panelContextProvider,
   });
 
   // The renderer owns "which workspace is on screen" — a view fact, not a

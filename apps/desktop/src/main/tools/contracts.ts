@@ -17,7 +17,7 @@
  */
 
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
-import { PANELS_TOOL_NAME, type ToolContract } from '@pi/types';
+import { PANELS_READ_TOOL_NAME, PANELS_TOOL_NAME, type ToolContract } from '@pi/types';
 
 export type ContractSource = 'manifest' | 'host' | 'core';
 
@@ -158,12 +158,26 @@ export const CORE_CONTRACTS: Record<string, ToolContract> = {
   },
   [PANELS_TOOL_NAME]: {
     domain: 'ui',
-    summary: 'List the panels and tabs open in the right column, with the file/URL each shows and the focused one.',
+    summary:
+      'List the panels and tabs open in the right column, with the file/URL, published state summary and focused one.',
     guidelines: [
       "When the user refers to something that is open without naming it ('这个文件', '当前页面', '右边那个'), call panels_list before asking which one or guessing.",
       'Before resolving a file or page the user NAMED with files_search, ls or a guessed path, call panels_list first — it may already be open, and the exact path/URL is right there.',
       'The right column follows the conversation: tabs you see are the ones this conversation opened.',
+      'A tab line may carry a short published state summary (current page, dirty flag). For the tab\'s detailed current content call panels_read with its tabKey.',
     ],
+    limits: { maxOutputChars: 12_000, maxOutputLines: 400 },
+  },
+  [PANELS_READ_TOOL_NAME]: {
+    domain: 'ui',
+    summary:
+      'Read one right-column tab by tabKey: published summary state, or ask its plugin for current details.',
+    guidelines: [
+      'Get the tabKey from panels_list or ui_state first; do not guess a tabKey.',
+      "Use level='detail' when the user asks what a specific open tab currently shows; level='summary' for the compact state only.",
+      'Use the governing plugin\'s own tools to read or edit full documents; use ui_observe only as a fallback for arbitrary page controls.',
+    ],
+    limits: { maxOutputChars: 16_000, maxOutputLines: 400 },
   },
   ui_state: {
     domain: 'ui',

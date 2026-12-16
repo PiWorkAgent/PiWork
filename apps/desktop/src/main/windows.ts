@@ -791,6 +791,15 @@ export class WindowRegistry implements BrowserRouter {
    * what the plugin uses to bind a tab to its engine view, not something the
    * agent can read. The engine itself is host-owned and knows the URL.
    */
+  /** Enrich a ledger-built snapshot using the window that shows the session. */
+  enrichPanelSnapshotForSession(
+    sessionId: string | null | undefined,
+    snapshot: PanelSnapshot,
+  ): PanelSnapshot {
+    const ctx = this.forSession(sessionId) ?? this.focused() ?? this.first();
+    return ctx ? this.enrichPanelSnapshot(ctx, snapshot) : snapshot;
+  }
+
   private enrichPanelSnapshot(ctx: WindowContext, snapshot: PanelSnapshot): PanelSnapshot {
     if (!snapshot.tabs?.length) return snapshot;
     const engine = new Map<string, string>();

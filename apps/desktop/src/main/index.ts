@@ -506,6 +506,8 @@ if (!gotLock) {
       customToolsProvider: () => [...hostTools, ...pluginSystem.aggregateTools()],
       getGlobalDisabledTools: () => toolSettings.getDisabled(),
       pluginDocsProvider: () => pluginSystem.listPluginDocs(),
+      panelContextProvider: (sessionId) =>
+        pluginSystem.ambientPanelContext(sessionId ?? null),
       mcp: {
         enabled: (cwd) => mcpStore.hasEnabledServers(cwd),
         extensionOptions: () => ({
@@ -597,6 +599,7 @@ if (!gotLock) {
       },
       onSessionDeleted: (sessionId) => {
         sessionWorkspaces.delete(sessionId);
+        pluginSystem.panelTabs.forgetSession(sessionId);
         askService.cancelSession(sessionId);
         todoService.remove(sessionId);
         windows.releaseActiveSession(sessionId);
@@ -646,7 +649,25 @@ if (!gotLock) {
         if (!ctx?.workspacePath) return null;
         return { id: ctx.workspaceId ?? ctx.workspacePath, path: ctx.workspacePath };
       },
-      readPanelSnapshot: (sessionId) => windows.rightPanelSnapshot(sessionId),
+      readPanelSnapshot: async (sessionId, options) => {
+        const ledgerSnapshot = pluginSystem.panelSnapshotForSession(sessionId ?? null, options);
+        if (ledgerSnapshot) {
+          return windows.enrichPanelSnapshotForSession(sessionId, ledgerSnapshot);
+        }
+        // Before the renderer's first ledger sync (or in tests), fall back to
+        // the renderer round trip.
+        const snapshot = await windows.rightPanelSnapshot(sessionId);
+        if (!snapshot) return null;
+        if (options?.includeClosed) {
+          const merged = pluginSystem.panelSnapshotForSession(sessionId ?? null, options);
+          if (merged?.recentlyClosed) {
+            return { ...snapshot, recentlyClosed: merged.recentlyClosed };
+          }
+        }
+        return snapshot;
+      },
+      readPanelTab: (sessionId, tabKey, level) =>
+        pluginSystem.readPanelTab(sessionId ?? null, tabKey, level),
       runUiCommand: (sessionId, command, timeoutMs) =>
         windows.runUiCommand(sessionId, command, timeoutMs),
       observeUi: (sessionId, request) => uiAutomation.observe(sessionId, request),
@@ -695,6 +716,7 @@ if (!gotLock) {
         pluginSystem.pushHostEvent('session.changed', undefined, { sessionId });
       },
       onClosed: (ctx, sessions) => {
+        pluginSystem.closeWindowTabs(ctx.windowId);
         for (const sessionId of sessions) {
           if (windows.hasOtherOwner(sessionId, ctx.windowId)) continue;
           permissionService.cancelSession(sessionId);

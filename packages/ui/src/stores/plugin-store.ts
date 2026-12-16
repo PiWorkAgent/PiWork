@@ -197,7 +197,13 @@ export function countPluginUpdates(installed: PluginInfo[], catalog: MarketEntry
 async function closePluginTabs(pluginId: string): Promise<boolean> {
   const tabs = pluginTabKeys(usePanelStore.getState().openPanelIds, pluginId);
   for (const { region, key } of tabs) {
-    if (!(await usePanelStore.getState().requestCloseTab(region, key))) return false;
+    if (
+      !(await usePanelStore.getState().requestCloseTab(region, key, {
+        reason: 'plugin-disabled',
+      }))
+    ) {
+      return false;
+    }
   }
   return true;
 }

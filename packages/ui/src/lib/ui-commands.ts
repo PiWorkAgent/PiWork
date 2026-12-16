@@ -17,6 +17,7 @@ import { useLanguageStore } from '@/i18n';
 import { usePermissionStore } from '@/stores/permission-store';
 import { useToolStore } from '@/stores/tool-store';
 import { panelSnapshotFor } from './panel-snapshot';
+import { notePanelCloseReason } from './panel-close-reasons';
 import { switchWorkspace } from './switch-workspace';
 import { activateSession, openNewWindow } from './window-actions';
 import { getDesktopWindowId } from './window-context';
@@ -553,6 +554,9 @@ async function closePanel(options: { panelId?: string; tabKey?: string }): Promi
   if (!region || keys.length === 0) return { ok: false, error: '没有找到要关闭的标签。' };
   let clicked = 0;
   for (const key of keys) {
+    // The agent is closing this tab: carry that as the close reason even when
+    // the visible close button is what performs the state change.
+    notePanelCloseReason(key, 'agent');
     const clickTarget = findElement(`[data-panel-tab-close="${cssEscape(key)}"]`);
     if (clickTarget) {
       // Active tabs keep their close button visible; for the rest the store is
@@ -560,7 +564,7 @@ async function closePanel(options: { panelId?: string; tabKey?: string }): Promi
       await clickElement(clickTarget);
       clicked += 1;
     } else {
-      await usePanelStore.getState().requestCloseTab(region, key);
+      await usePanelStore.getState().requestCloseTab(region, key, { reason: 'agent' });
     }
   }
   return {

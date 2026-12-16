@@ -4,7 +4,7 @@ import { statSync, readFileSync, existsSync } from 'node:fs';
 import type { ChatService, SendMessageParams, StreamChunk, SessionCommandInfo } from '../services/chat.js';
 import type { Message, AssistantMessage, ToolResultBlock, TokenUsage, AgentContextConfig, AgentContextReloadResult, AgentToolInfo, AppendSegmentInfo, ContextFileInfo, ContextFileScope, PromptFileInfo, GlobalContextFile, GlobalContextInfo, ModelCapabilities, PluginMessageData, PluginMessagePatch } from '@pi/types';
 import { PLUGIN_MESSAGE_CUSTOM_TYPE, SESSION_LEAF_CUSTOM_TYPE } from '@pi/types';
-import { ASK_TOOL_NAME, TODO_TOOL_NAME } from '@pi/types';
+import { ASK_TOOL_NAME, PANELS_READ_TOOL_NAME, PANELS_TOOL_NAME, TODO_TOOL_NAME } from '@pi/types';
 import { createAgentSession, SessionManager, DefaultResourceLoader, getAgentDir, SettingsManager, formatSkillsForPrompt, createMcpExtension, createToolSearchExtension } from '@earendil-works/pi-coding-agent';
 import type { AgentSession, InlineExtension, McpExtensionOptions, ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { createModelRegistry, getSharedModelRuntime } from './model-runtime.js';
@@ -194,6 +194,13 @@ export function buildInteractionPrompt(toolNames?: ReadonlySet<string>): string 
   return parts.join(' ');
 }
 
+/** Standing guidance for the right-column tab tools; never the dynamic list. */
+export const HOST_PANELS_PROMPT =
+  'The right column of the app holds panel tabs (open documents, browser pages, and other plugin views). ' +
+  'A compact snapshot of the current right column may be provided with each request; when you need the exact ' +
+  'list, paths/URLs or published state summaries, call `panels_list`. For the detailed current content or state ' +
+  'of one specific tab, call `panels_read` with its tabKey. Do not guess what is open in the right column.';
+
 /**
  * The host's own contribution to `appendSystemPrompt`, in the order the SDK
  * receives it.
@@ -230,11 +237,16 @@ export function buildHostAppendSystemPrompt(
   capabilities?: ModelCapabilities | null,
 ): string[] {
   const interaction = buildInteractionPrompt(toolNames);
+  const hasPanelTools =
+    !toolNames ||
+    toolNames.has(PANELS_TOOL_NAME) ||
+    toolNames.has(PANELS_READ_TOOL_NAME);
   // A switched-off tool is absent from the tool list AND from this block: the
   // model should not be told about a capability the user turned off.
   return [
     capabilityPromptFor(capabilities),
     ...(interaction ? [interaction] : []),
+    ...(hasPanelTools ? [HOST_PANELS_PROMPT] : []),
     ...(pluginDocs ? [pluginDocs] : []),
   ];
 }
@@ -327,6 +339,15 @@ export interface RealChatServiceOptions {
    * by a stale renderer.
    */
   getGlobalDisabledTools?: () => string[];
+  /**
+   * Compact ephemeral ambient context for the calling conversation, injected
+   * before each LLM call via the SDK's `context` extension event. Not
+   * persisted to the transcript; the host may return null when unchanged.
+   */
+  panelContextProvider?: (
+    sessionId: string | undefined,
+    cwd: string,
+  ) => Promise<string | null> | string | null;
   /** MCP servers, when the host supports them. Omit to keep MCP off entirely. */
   mcp?: McpChatOptions;
 }
@@ -766,11 +787,43 @@ export function createRealChatService(
     ];
   }
 
+  function panelContextExtensionFactories(sessionKey: string, workCwd: string): InlineExtension[] {
+    if (!options?.panelContextProvider) return [];
+    const sessionId = sessionKey === 'default' ? undefined : sessionKey;
+    return [
+      {
+        name: 'panel-context',
+        builtin: true,
+        replaceable: true,
+        factory: (pi) => {
+          pi.on('context', async (event) => {
+            let text: string | null = null;
+            try {
+              text = await options.panelContextProvider!(sessionId, workCwd);
+            } catch {
+              return;
+            }
+            if (!text || !text.trim()) return;
+            const injected = {
+              role: 'custom',
+              customType: 'panel-context',
+              content: text.trim(),
+              display: false,
+              timestamp: Date.now(),
+            } as unknown as (typeof event.messages)[number];
+            return { messages: [...event.messages, injected] };
+          });
+        },
+      },
+    ];
+  }
+
   async function createResourceLoader(
     workCwd: string,
     selectedSkillIds?: string[],
     toolNames?: ReadonlySet<string>,
     capabilities?: ModelCapabilities | null,
+    sessionKey?: string,
   ) {
     // Read at session creation, not cached: enabling a plugin takes effect on
     // the next conversation instead of needing an app restart.
@@ -778,7 +831,10 @@ export function createRealChatService(
     const resourceLoader = new DefaultResourceLoader({
       cwd: workCwd,
       agentDir: getAgentDir(),
-      extensionFactories: mcpExtensionFactories(workCwd),
+      extensionFactories: [
+        ...mcpExtensionFactories(workCwd),
+        ...panelContextExtensionFactories(sessionKey ?? 'default', workCwd),
+      ],
       appendSystemPromptOverride: buildAppendSystemPromptOverride(pluginDocs, toolNames, capabilities),
       skillsOverride: selectedSkillIds
         ? (base) => {
@@ -911,7 +967,13 @@ export function createRealChatService(
       cwd: workCwd,
       sessionManager,
       modelRuntime: runtime, // share the runtime so custom models are visible
-      resourceLoader: await createResourceLoader(workCwd, skills, toolNames, effectiveCapabilities),
+      resourceLoader: await createResourceLoader(
+        workCwd,
+        skills,
+        toolNames,
+        effectiveCapabilities,
+        key,
+      ),
       settingsManager,         // share settings so shell path is respected
       tools: [...ACTIVE_BUILTIN_TOOLS, ...toolNames],
       customTools: customTools as never,
@@ -1182,6 +1244,9 @@ export function createRealChatService(
       }
       if (interactionPrompt && text === interactionPrompt) {
         return { label: '交互工具说明', source: 'host' as const, text, chars: text.length };
+      }
+      if (text === HOST_PANELS_PROMPT) {
+        return { label: '右栏标签说明', source: 'host' as const, text, chars: text.length };
       }
       if (pluginDocsBlock && text === pluginDocsBlock) {
         return { label: '插件索引', source: 'plugin-docs' as const, text, chars: text.length };

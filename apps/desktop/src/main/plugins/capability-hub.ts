@@ -110,6 +110,11 @@ export interface CapabilityDeps {
   sessionMessages?: (sessionId: string) => Promise<Message[]>;
   /** Working-tree diff for `changes.git` (protocol 13). */
   workspaceDiff?: (workspaceId: string) => Promise<GitDiffResult>;
+  /** Logical panel-tab ledger (protocol 14). */
+  panelTabs?: {
+    setTabState(pluginId: string, params: Record<string, unknown>): { ok: boolean; revision?: number };
+    listTabs(pluginId: string): unknown[];
+  };
 }
 
 interface CapabilitySpec {
@@ -305,6 +310,7 @@ export class CapabilityHub {
   private readonly sendToSession?: (sessionId: string, channel: string, payload: unknown) => void;
   private readonly sessionMessages?: (sessionId: string) => Promise<Message[]>;
   private readonly workspaceDiff?: (workspaceId: string) => Promise<GitDiffResult>;
+  private readonly panelTabs?: CapabilityDeps['panelTabs'];
   private readonly capabilities = new Map<string, CapabilitySpec>();
   /**
    * New-message timestamps per `${pluginId}:${sessionId}`, for the post rate
@@ -336,6 +342,7 @@ export class CapabilityHub {
     this.sendToSession = deps.sendToSession;
     this.sessionMessages = deps.sessionMessages;
     this.workspaceDiff = deps.workspaceDiff;
+    this.panelTabs = deps.panelTabs;
 
     this.registerCapabilities();
   }
@@ -505,6 +512,8 @@ export class CapabilityHub {
           'fileChanged',
           'beforeClose',
           'panelTabState',
+          'tabLifecycle',
+          'tabContext',
           'managedSubprocess',
           'reviewChanges',
         ],
@@ -1082,6 +1091,34 @@ export class CapabilityHub {
             : null;
         this.emitEvent({ type: 'tab-state', pluginId, tabId, keepAlive });
         return { ok: true };
+      },
+    });
+
+    // ── panel.setState (protocol 14) — publish model-visible tab state ──
+    this.capabilities.set('panel.setState', {
+      handler: ({ pluginId, params }) => {
+        if (!this.panelTabs) throw new Error('panel.setState: panel tab ledger is unavailable');
+        if (!params.tabId) throw new Error('panel.setState: tabId is required');
+        const panelId = params.panelId ? String(params.panelId) : undefined;
+        if (panelId) {
+          const plugin = this.registry.get(pluginId);
+          const panels = plugin?.manifest.contributes?.panels ?? [];
+          if (!panels.some((p: { id: string }) => p.id === panelId)) {
+            throw new Error(`plugin "${pluginId}" does not contribute panel "${panelId}"`);
+          }
+        }
+        return this.panelTabs.setTabState(pluginId, params);
+      },
+    });
+
+    // ── panel.listTabs (protocol 14) — this plugin's open logical tabs ──
+    this.capabilities.set('panel.listTabs', {
+      handler: ({ pluginId, params }) => {
+        if (!this.panelTabs) return [];
+        const tabs = this.panelTabs.listTabs(pluginId) as Array<{ panelId?: string }>;
+        const panelId = params.panelId ? String(params.panelId) : undefined;
+        if (!panelId) return tabs;
+        return tabs.filter((tab) => tab.panelId === `plugin:${pluginId}:${panelId}` || tab.panelId === panelId);
       },
     });
 
