@@ -1180,6 +1180,12 @@ export class PluginSystem {
     tabId: string,
     timeoutMs?: number,
   ): Promise<boolean> {
+    // `beforeClose` arrived in protocol 11. Older backends predate the
+    // message and ignore it, so waiting out the timeout would read as a veto
+    // and trap every old plugin's tabs (and block its own update). No
+    // capability means nothing to veto: allow without asking.
+    const apiVersion = this.registry.get(pluginId)?.manifest.apiVersion;
+    if (apiVersion === undefined || apiVersion < 11) return Promise.resolve(true);
     const proc = this.processes.get(pluginId);
     if (!proc) return Promise.resolve(true);
     return proc.requestPanelClose(panelId, tabId, timeoutMs);
