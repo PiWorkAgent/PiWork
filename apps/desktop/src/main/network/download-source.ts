@@ -23,13 +23,16 @@ const STORAGE_VERSION = 1;
  * `gitcode.com/Anthonybuer/<repo>`. Code, tags, each repo's latest release
  * assets and two small channel files are synced by
  * `.github/workflows/sync-gitcode.yml`:
- *   - PiWork:`channel` branch `latest.json` — the updater's release manifest
- *   - PiWork-Registry:`channel` branch `index.json` — the plugin market index
+ *   - PiWork: a `channel` release asset `latest.json` — updater manifest
+ *   - PiWork-Registry: a `channel` release asset `index.json` — market index
+ * They live on a `channel` release rather than raw.gitcode.com because that
+ * host blocks text/json previews and returns an empty body for some files.
  */
 export const GITCODE_OWNER = 'Anthonybuer';
 export const GITCODE_GITHUB_OWNER = 'PiWorkAgent';
-export const GITCODE_CHANNEL_BRANCH = 'channel';
-export const GITCODE_UPDATE_MANIFEST_URL = `https://raw.gitcode.com/${GITCODE_OWNER}/PiWork/raw/${GITCODE_CHANNEL_BRANCH}/latest.json`;
+export const GITCODE_CHANNEL_TAG = 'channel';
+export const GITCODE_UPDATE_MANIFEST_URL = `https://gitcode.com/${GITCODE_OWNER}/PiWork/releases/download/${GITCODE_CHANNEL_TAG}/latest.json`;
+export const GITCODE_REGISTRY_INDEX_URL = `https://gitcode.com/${GITCODE_OWNER}/PiWork-Registry/releases/download/${GITCODE_CHANNEL_TAG}/index.json`;
 
 export const DEFAULT_DOWNLOAD_SOURCE_SETTINGS: DownloadSourceSettings = {
   mode: 'github',
@@ -132,7 +135,7 @@ export function gitcodeUrl(url: string): string | null {
     if (parts[0] !== GITCODE_GITHUB_OWNER || !parts[1]) return null;
     const repo = parts[1];
     // The registry index has no tag-pinned GitCode equivalent of
-    // `releases/latest/download`; the sync keeps it on the channel branch.
+    // `releases/latest/download`; the sync keeps it on the channel release.
     if (
       repo === 'PiWork-Registry' &&
       parts.length === 6 &&
@@ -141,7 +144,7 @@ export function gitcodeUrl(url: string): string | null {
       parts[4] === 'download' &&
       parts[5] === 'index.json'
     ) {
-      return `https://raw.gitcode.com/${GITCODE_OWNER}/${repo}/raw/${GITCODE_CHANNEL_BRANCH}/index.json`;
+      return GITCODE_REGISTRY_INDEX_URL;
     }
     const rest = parts.slice(2).join('/');
     return `https://gitcode.com/${GITCODE_OWNER}/${repo}${rest ? `/${rest}` : ''}`;

@@ -3,7 +3,12 @@ export { registerProxyIpc, registerDownloadSourceIpc } from './ipc';
 export {
   DownloadSourceService,
   DEFAULT_DOWNLOAD_SOURCE_SETTINGS,
+  GITCODE_CHANNEL_TAG,
+  GITCODE_OWNER,
+  GITCODE_REGISTRY_INDEX_URL,
+  GITCODE_UPDATE_MANIFEST_URL,
   downloadUrls,
+  gitcodeUrl,
   isGithubUrl,
   normalizeMirrorPrefix,
   readDownloadSourceSettings,

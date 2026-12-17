@@ -69,10 +69,10 @@ test('gitcodeUrl maps PiWorkAgent URLs to the GitCode mirror', () => {
     ),
     'https://gitcode.com/Anthonybuer/PiWork-Plugin-Files/releases/download/v0.6.3/com.pi.files-0.6.3.zip',
   );
-  // The registry index lives on the channel branch, not a release tag.
+  // The registry index lives on the channel release, not a release tag.
   assert.equal(
     gitcodeUrl('https://github.com/PiWorkAgent/PiWork-Registry/releases/latest/download/index.json'),
-    'https://raw.gitcode.com/Anthonybuer/PiWork-Registry/raw/channel/index.json',
+    'https://gitcode.com/Anthonybuer/PiWork-Registry/releases/download/channel/index.json',
   );
   assert.equal(
     gitcodeUrl('https://raw.githubusercontent.com/PiWorkAgent/PiWork-Plugin-Browser/v0.16.5/README.md'),
@@ -112,7 +112,10 @@ test('checkUrls prepends the GitCode update manifest in gitcode mode', () => {
 
     service.update({ mode: 'gitcode' });
     assert.deepEqual(service.checkUrls(api), [GITCODE_UPDATE_MANIFEST_URL, api]);
-    assert.match(GITCODE_UPDATE_MANIFEST_URL, /^https:\/\/raw\.gitcode\.com\/Anthonybuer\/PiWork\/raw\/channel\/latest\.json$/);
+    assert.equal(
+      GITCODE_UPDATE_MANIFEST_URL,
+      'https://gitcode.com/Anthonybuer/PiWork/releases/download/channel/latest.json',
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

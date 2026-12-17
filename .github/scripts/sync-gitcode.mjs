@@ -8,13 +8,15 @@
  *   - releases: the *latest* release of each repository — release notes and
  *     all assets (installers, plugin zips, index.json). Older releases are
  *     deliberately not moved;
- *   - channel files, on an orphan `channel` branch in the GitCode repo:
- *       PiWork           channel/latest.json  — updater manifest
- *       PiWork-Registry  channel/index.json   — plugin market index
+ *   - channel files, as assets on a release tagged `channel` in the GitCode
+ *     repo:
+ *       PiWork           latest.json  — updater manifest
+ *       PiWork-Registry  index.json   — plugin market index
  *
  * The channel files exist because GitCode has no tag-less
- * `releases/latest/download` endpoint and its releases API differs from
- * GitHub's; the desktop app reads them through raw.gitcode.com.
+ * `releases/latest/download` endpoint, its releases API differs from
+ * GitHub's, and raw.gitcode.com refuses to serve text/json previews. The
+ * desktop app reads them from the stable release asset URLs.
  *
  * Run from GitHub Actions (see .github/workflows/sync-gitcode.yml) or
  * locally with GITCODE_TOKEN + GH_TOKEN set:
@@ -42,7 +44,7 @@ const GH_OWNER = process.env.GITHUB_OWNER ?? 'PiWorkAgent';
 const GC_OWNER = process.env.GITCODE_OWNER ?? 'Anthonybuer';
 const GC_API = (process.env.GITCODE_API_URL ?? 'https://api.gitcode.com/api/v5').replace(/\/+$/, '');
 const GH_API = 'https://api.github.com';
-const CHANNEL_BRANCH = 'channel';
+const CHANNEL_TAG = 'channel';
 const TOKEN = (process.env.GITCODE_TOKEN ?? '').trim();
 const GH_TOKEN = (process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN ?? '').trim();
 
@@ -356,32 +358,61 @@ async function uploadAsset(repo, tag, filePath, fileName) {
   throw lastError ?? new Error(`upload ${fileName} failed`);
 }
 
-function pushChannelFile(repo, fileName, content) {
+async function syncChannelAsset(repo, fileName, content, defaultBranch) {
   if (dryRun) {
-    log(`[dry-run] would push ${repo}:${CHANNEL_BRANCH}/${fileName} (${content.length} bytes)`);
+    log(`[dry-run] would update channel release asset ${repo}@${CHANNEL_TAG}/${fileName} (${content.length} bytes)`);
     return;
   }
   const dir = mkdtempSync(join(tmpdir(), `piwork-channel-${repo}-`));
   try {
-    writeFileSync(join(dir, fileName), content, 'utf8');
-    const env = gitEnv();
-    execFileSync('git', ['init', '-q'], { cwd: dir, env });
-    execFileSync('git', ['checkout', '-q', '--orphan', CHANNEL_BRANCH], { cwd: dir, env });
-    execFileSync('git', ['add', fileName], { cwd: dir, env });
-    execFileSync('git', ['commit', '-q', '-m', `channel: update ${fileName}`], { cwd: dir, env });
-    execFileSync(
-      'git',
-      [
-        '-c',
-        `http.extraHeader=${gitcodeBasicAuth()}`,
-        'push',
-        '--force',
-        `https://gitcode.com/${GC_OWNER}/${repo}.git`,
-        `HEAD:refs/heads/${CHANNEL_BRANCH}`,
-      ],
-      { cwd: dir, env },
-    );
-    log(`${repo}: updated ${CHANNEL_BRANCH}/${fileName}`);
+    const filePath = join(dir, fileName);
+    writeFileSync(filePath, content, 'utf8');
+    const digest = `sha256:${createHash('sha256').update(content).digest('hex')}`;
+
+    let release = await getGitCodeRelease(repo, CHANNEL_TAG);
+    if (!release) {
+      const res = await gcFetch(`/repos/${GC_OWNER}/${repo}/releases`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({
+          tag_name: CHANNEL_TAG,
+          name: '同步清单（自动维护）',
+          body: '由 GitHub Actions 同步任务自动维护；应用从这里读取更新清单 / 插件市场索引。',
+          target_commitish: defaultBranch,
+          release_status: 'pre',
+        }),
+      });
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        release = await getGitCodeRelease(repo, CHANNEL_TAG);
+        if (!release) {
+          throw new Error(`create channel release ${repo}: HTTP ${res.status} ${text.slice(0, 300)}`);
+        }
+      } else {
+        log(`${repo}: created ${CHANNEL_TAG} release`);
+        release = await getGitCodeRelease(repo, CHANNEL_TAG);
+      }
+    }
+
+    const assets = Array.isArray(release?.assets) ? release.assets : [];
+    const existing = assets.find((asset) => asset && asset.name === fileName && asset.type !== 'source');
+    if (existing && typeof existing.digest === 'string' && existing.digest.toLowerCase() === digest) {
+      log(`${repo}: ${CHANNEL_TAG}/${fileName} up to date`);
+      return;
+    }
+    if (existing && typeof existing.id === 'number') {
+      const res = await gcFetch(
+        `/repos/${GC_OWNER}/${repo}/releases/${CHANNEL_TAG}/attach_files/${existing.id}`,
+        { method: 'DELETE' },
+      );
+      if (!res.ok && res.status !== 404) {
+        log(`${repo}: WARN deleting old ${fileName} failed: HTTP ${res.status}`);
+        return;
+      }
+      log(`${repo}: removed old ${CHANNEL_TAG}/${fileName}`);
+    }
+    await uploadAsset(repo, CHANNEL_TAG, filePath, fileName);
+    log(`${repo}: updated ${CHANNEL_TAG}/${fileName}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -443,7 +474,7 @@ async function syncReleases(meta) {
           url: asset.browser_download_url ?? asset.url ?? '',
         })),
       };
-      pushChannelFile(repo, 'latest.json', `${JSON.stringify(manifest, null, 2)}\n`);
+      await syncChannelAsset(repo, 'latest.json', `${JSON.stringify(manifest, null, 2)}\n`, meta.defaultBranch);
     }
 
     if (repo === 'PiWork-Registry') {
@@ -451,13 +482,13 @@ async function syncReleases(meta) {
       if (!indexAsset) {
         log(`${repo}: WARN release has no index.json asset`);
       } else if (dryRun) {
-        log(`[dry-run] would push ${repo}:${CHANNEL_BRANCH}/index.json`);
+        log(`[dry-run] would update channel release asset ${repo}@${CHANNEL_TAG}/index.json`);
       } else {
         const res = await fetch(indexAsset.browser_download_url || indexAsset.url, {
           headers: { 'User-Agent': 'PiWork-sync' },
         });
         if (!res.ok) throw new Error(`download registry index.json: HTTP ${res.status}`);
-        pushChannelFile(repo, 'index.json', await res.text());
+        await syncChannelAsset(repo, 'index.json', await res.text(), meta.defaultBranch);
       }
     }
   } finally {
