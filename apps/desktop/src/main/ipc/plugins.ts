@@ -1,5 +1,5 @@
 import { ipcMain } from 'electron';
-import type { InstallPhase } from '@pi/types';
+import type { InstallPhase, PanelLedgerSync } from '@pi/types';
 import type { PluginSystem } from '@main/plugins';
 import type { WindowRegistry } from '@main/windows';
 import type { PluginMessageSettingsService } from '@main/preferences/plugin-messages';
@@ -258,6 +258,25 @@ export function registerPluginIpcHandlers(
   // (or just enable it when it is still on disk). `pluginId` omitted = all.
   ipcMain.handle('pi:plugin:restore-default', async (_event, payload?: { pluginId?: string }) => {
     return system.restoreDefault(payload?.pluginId);
+  });
+
+  // The shell's logical panel-tab ledger (protocol 14). Renderer → main full
+  // snapshot; main diffs it and dispatches tab lifecycle events to plugins.
+  ipcMain.handle('pi:panel:tabs-sync', (event, payload: PanelLedgerSync | undefined) => {
+    const ctx = hostWindowOf(event);
+    if (!ctx) return { ok: false, error: 'untrusted sender' };
+    const sync: PanelLedgerSync = {
+      currentSessionId:
+        typeof payload?.currentSessionId === 'string' ? payload.currentSessionId : null,
+      columnOpen: payload?.columnOpen !== false,
+      workspaceId:
+        typeof payload?.workspaceId === 'string' && payload.workspaceId
+          ? payload.workspaceId
+          : (ctx.workspacePath ?? null),
+      tabs: Array.isArray(payload?.tabs) ? payload.tabs : [],
+      ...(payload?.reasons && typeof payload.reasons === 'object' ? { reasons: payload.reasons } : {}),
+    };
+    return system.syncWindowTabs(ctx.windowId, sync);
   });
 
   // ── Extensions (tools / preview routing) ──

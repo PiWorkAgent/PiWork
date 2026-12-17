@@ -1,0 +1,68 @@
+name: Sync to GitCode
+
+# 把 PiWorkAgent 组织下的仓库同步到 GitCode（gitcode.com/Anthonybuer）：
+#   - 每 30 分钟同步每个仓库最新的 Release（说明 + 附件）和 channel 文件；
+#   - 每 6 小时额外同步一遍所有分支和 tag；
+#   - 也可以手动指定范围/单个仓库。
+#
+# 需要仓库 Secret：GITCODE_TOKEN（GitCode 个人访问令牌，勾选仓库读写）。
+# 旧版本的 Release 不同步，只搬各仓库的 latest。
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: '同步范围'
+        type: choice
+        options:
+          - all
+          - releases
+          - code
+        default: all
+      repo:
+        description: '只同步一个仓库（留空=全部）'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-gitcode
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync GitHub → GitCode
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Sync
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SCOPE="${{ inputs.scope }}"
+          if [ -z "$SCOPE" ]; then
+            if [ "${{ github.event_name }}" = "schedule" ] && [ "${{ github.event.schedule }}" = "*/30 * * * *" ]; then
+              SCOPE="releases"
+            else
+              SCOPE="all"
+            fi
+          fi
+          REPO="${{ inputs.repo }}"
+          echo "scope=${SCOPE} repo=${REPO:-all}"
+          if [ -n "$REPO" ]; then
+            node .github/scripts/sync-gitcode.mjs --scope="$SCOPE" --repo="$REPO"
+          else
+            node .github/scripts/sync-gitcode.mjs --scope="$SCOPE"
+          fi

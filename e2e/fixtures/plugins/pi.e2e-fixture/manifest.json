@@ -1,0 +1,31 @@
+{
+  "id": "pi.e2e-fixture",
+  "name": "E2E Fixture",
+  "description": "Test-only plugin used by the e2e suite. Not shipped.",
+  "version": "0.1.0",
+  "apiVersion": 14,
+  "engines": {
+    "pi-desktop": ">=0.1.0"
+  },
+  "permissions": [],
+  "contributes": {
+    "panels": [
+      {
+        "id": "probe",
+        "title": "E2E 探针",
+        "icon": "activity",
+        "entry": "./panel/probe.html",
+        "keepAlive": "never"
+      },
+      {
+        "id": "doc",
+        "title": "E2E 文档",
+        "icon": "file-text",
+        "entry": "./panel/doc.html",
+        "keepAlive": "never",
+        "multiInstance": true,
+        "scope": "session"
+      }
+    ]
+  }
+}

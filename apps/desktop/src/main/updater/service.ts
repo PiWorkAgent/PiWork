@@ -56,6 +56,17 @@ export interface UpdateServiceOptions {
   arch?: string;
   /** Where installers land. Defaults to `<Downloads>/PiWork-updates`. */
   downloadsDir?: string;
+  /**
+   * Candidate URLs for a GitHub URL, in order. Defaults to the URL itself;
+   * main passes the download-source resolver so a mirror prefix can be tried
+   * first and GitHub kept as the fallback.
+   */
+  resolveUrls?: (url: string) => string[];
+  /**
+   * Candidate URLs for the update-check request. Defaults to `resolveUrls`;
+   * GitCode mode passes a static manifest URL first.
+   */
+  resolveCheckUrls?: (url: string) => string[];
 }
 
 interface GitHubRelease {
@@ -71,6 +82,51 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/**
+ * Both shapes the update check can read: GitHub's release JSON, and the
+ * static `latest.json` manifest the GitCode mirror serves on its channel
+ * branch (version, notes and assets with sha256 instead of digests).
+ */
+function normalizeReleasePayload(raw: unknown): GitHubRelease | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.tag_name === 'string') return record as GitHubRelease;
+
+  if (typeof record.version !== 'string' || !Array.isArray(record.assets)) return null;
+  const version = record.version.trim();
+  if (!version) return null;
+  const tag = typeof record.tag === 'string' && record.tag.trim() ? record.tag.trim() : `v${version}`;
+  const assets: ReleaseAssetLike[] = [];
+  for (const item of record.assets) {
+    if (!item || typeof item !== 'object') continue;
+    const a = item as Record<string, unknown>;
+    if (typeof a.name !== 'string') continue;
+    const url = typeof a.url === 'string' ? a.url : typeof a.githubUrl === 'string' ? a.githubUrl : '';
+    if (!url) continue;
+    const sha = typeof a.sha256 === 'string' ? a.sha256.replace(/^sha256:/i, '') : '';
+    assets.push({
+      name: a.name,
+      browser_download_url: url,
+      size: typeof a.size === 'number' ? a.size : 0,
+      digest: /^[0-9a-f]{64}$/i.test(sha) ? `sha256:${sha}` : null,
+    });
+  }
+
+  const body = typeof record.body === 'string'
+    ? record.body
+    : typeof record.notes === 'string'
+      ? record.notes
+      : '';
+  return {
+    tag_name: tag,
+    name: typeof record.name === 'string' ? record.name : tag,
+    html_url: typeof record.releaseUrl === 'string' ? record.releaseUrl : undefined,
+    body,
+    published_at: typeof record.publishedAt === 'string' ? record.publishedAt : undefined,
+    assets,
+  };
+}
+
 export class UpdateService {
   private readonly apiBase: string;
   private readonly repo: string;
@@ -78,6 +134,8 @@ export class UpdateService {
   private readonly arch: string;
   private readonly downloadsDirOption: string | undefined;
   private readonly currentVersionValue: string;
+  private readonly resolveUrls: (url: string) => string[];
+  private readonly resolveCheckUrls: (url: string) => string[];
 
   private state: UpdateDownloadState = {
     phase: 'idle',
@@ -100,6 +158,8 @@ export class UpdateService {
     this.arch = options.arch ?? process.arch;
     this.downloadsDirOption = options.downloadsDir;
     this.currentVersionValue = options.currentVersion ?? app.getVersion();
+    this.resolveUrls = options.resolveUrls ?? ((url) => [url]);
+    this.resolveCheckUrls = options.resolveCheckUrls ?? this.resolveUrls;
   }
 
   get currentVersion(): string {
@@ -134,36 +194,51 @@ export class UpdateService {
       error: null,
     };
 
-    let response: Response;
-    try {
-      response = await fetch(`${this.apiBase}/repos/${this.repo}/releases/latest`, {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'X-GitHub-Api-Version': '2022-11-28',
-          'User-Agent': `PiWork/${currentVersion}`,
-        },
-        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
-      });
-    } catch (err) {
-      return { ...empty, error: errorMessage(err) };
+    const checkUrl = `${this.apiBase}/repos/${this.repo}/releases/latest`;
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': `PiWork/${currentVersion}`,
+    };
+    let response: Response | null = null;
+    let release: GitHubRelease | null = null;
+    let failure: string | null = null;
+    for (const url of this.resolveCheckUrls(checkUrl)) {
+      let candidate: Response;
+      try {
+        candidate = await fetch(url, {
+          headers,
+          signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+        });
+      } catch (err) {
+        failure = errorMessage(err);
+        continue;
+      }
+      if (candidate.status === 404) {
+        failure = '没有找到发布版本。';
+        continue;
+      }
+      if (!candidate.ok) {
+        failure = `GitHub 返回 ${candidate.status}${candidate.status === 403 ? '（可能是接口调用过于频繁，稍后再试）' : ''}`;
+        continue;
+      }
+      let payload: unknown;
+      try {
+        payload = await candidate.json();
+      } catch {
+        failure = '更新信息格式不正确。';
+        continue;
+      }
+      const normalized = normalizeReleasePayload(payload);
+      if (!normalized) {
+        failure = '更新信息格式不正确。';
+        continue;
+      }
+      response = candidate;
+      release = normalized;
+      break;
     }
-
-    if (response.status === 404) {
-      return { ...empty, error: '没有找到发布版本。' };
-    }
-    if (!response.ok) {
-      return {
-        ...empty,
-        error: `GitHub 返回 ${response.status}${response.status === 403 ? '（可能是接口调用过于频繁，稍后再试）' : ''}`,
-      };
-    }
-
-    let release: GitHubRelease;
-    try {
-      release = (await response.json()) as GitHubRelease;
-    } catch {
-      return { ...empty, error: '更新信息格式不正确。' };
-    }
+    if (!response || !release) return { ...empty, error: failure ?? '检查更新失败。' };
 
     const tag = typeof release.tag_name === 'string' ? release.tag_name : '';
     if (!tag) return { ...empty, error: '更新信息里没有版本号。' };
@@ -244,69 +319,97 @@ export class UpdateService {
 
     let received = 0;
     let lastEmit = 0;
+    let lastError: unknown = null;
     try {
       await mkdir(dir, { recursive: true });
 
-      const response = await fetch(asset.url, {
-        headers: { 'User-Agent': `PiWork/${this.currentVersion}` },
-        signal: controller.signal,
-      });
-      if (!response.ok || !response.body) {
-        throw new Error(`下载失败，服务器返回 ${response.status}`);
-      }
-
-      const length = Number(response.headers.get('content-length'));
-      if (Number.isFinite(length) && length > 0) {
-        downloading.total = length;
+      // Mirror first when configured; the original GitHub URL is the fallback
+      // for any failure — transport, HTTP status, or a bad sha256 from the
+      // mirror. Each attempt starts from a clean part file and counter.
+      for (const url of this.resolveUrls(asset.url)) {
+        if (controller.signal.aborted) break;
+        received = 0;
+        lastEmit = 0;
+        downloading.received = 0;
+        downloading.total = total;
         this.setState(downloading, onState);
-      }
-
-      const hash = createHash('sha256');
-      const report = (state: UpdateDownloadState) => {
-        // The abort path already moved the UI on; a late chunk must not
-        // resurrect a "downloading" state.
-        if (controller.signal.aborted) return;
-        this.setState({ ...state }, onState);
-      };
-      const meter = new Transform({
-        transform(chunk, _encoding, callback) {
-          hash.update(chunk);
-          received += (chunk as Buffer).length;
-          const now = Date.now();
-          if (now - lastEmit >= 100) {
-            lastEmit = now;
-            downloading.received = received;
-            report(downloading);
+        try {
+          const response = await fetch(url, {
+            headers: { 'User-Agent': `PiWork/${this.currentVersion}` },
+            signal: controller.signal,
+          });
+          if (!response.ok || !response.body) {
+            throw new Error(`下载失败，服务器返回 ${response.status}`);
           }
-          callback(null, chunk);
-        },
-      });
 
-      await pipeline(
-        Readable.fromWeb(response.body as unknown as Parameters<typeof Readable.fromWeb>[0]),
-        meter,
-        createWriteStream(partPath),
-      );
+          const length = Number(response.headers.get('content-length'));
+          if (Number.isFinite(length) && length > 0) {
+            downloading.total = length;
+            this.setState(downloading, onState);
+          }
 
-      const digest = hash.digest('hex');
-      if (asset.sha256 && digest.toLowerCase() !== asset.sha256.toLowerCase()) {
-        throw new Error('下载的文件校验不通过，请重试。');
+          const hash = createHash('sha256');
+          const report = (state: UpdateDownloadState) => {
+            // The abort path already moved the UI on; a late chunk must not
+            // resurrect a "downloading" state.
+            if (controller.signal.aborted) return;
+            this.setState({ ...state }, onState);
+          };
+          const meter = new Transform({
+            transform(chunk, _encoding, callback) {
+              hash.update(chunk);
+              received += (chunk as Buffer).length;
+              const now = Date.now();
+              if (now - lastEmit >= 100) {
+                lastEmit = now;
+                downloading.received = received;
+                report(downloading);
+              }
+              callback(null, chunk);
+            },
+          });
+
+          await pipeline(
+            Readable.fromWeb(response.body as unknown as Parameters<typeof Readable.fromWeb>[0]),
+            meter,
+            createWriteStream(partPath),
+          );
+
+          const digest = hash.digest('hex');
+          if (asset.sha256 && digest.toLowerCase() !== asset.sha256.toLowerCase()) {
+            throw new Error('下载的文件校验不通过，请重试。');
+          }
+
+          await rm(finalPath, { force: true });
+          await rename(partPath, finalPath);
+
+          const done: UpdateDownloadState = {
+            phase: 'downloaded',
+            received,
+            total: downloading.total || received,
+            fileName,
+            filePath: finalPath,
+            error: null,
+          };
+          this.state = done;
+          onState({ ...done });
+          return { ok: true, filePath: finalPath, error: null };
+        } catch (err) {
+          await rm(partPath, { force: true }).catch(() => undefined);
+          if (controller.signal.aborted) break;
+          lastError = err;
+          console.warn(`[update] download attempt failed (${url}): ${errorMessage(err)}`);
+        }
       }
 
-      await rm(finalPath, { force: true });
-      await rename(partPath, finalPath);
+      if (controller.signal.aborted) {
+        const idle: UpdateDownloadState = { ...downloading, phase: 'idle', received, error: null };
+        this.state = idle;
+        onState({ ...idle });
+        return { ok: false, filePath: null, error: null };
+      }
 
-      const done: UpdateDownloadState = {
-        phase: 'downloaded',
-        received,
-        total: downloading.total || received,
-        fileName,
-        filePath: finalPath,
-        error: null,
-      };
-      this.state = done;
-      onState({ ...done });
-      return { ok: true, filePath: finalPath, error: null };
+      return this.fail(fileName, errorMessage(lastError ?? '下载失败，请重试。'), onState);
     } catch (err) {
       await rm(partPath, { force: true }).catch(() => undefined);
 

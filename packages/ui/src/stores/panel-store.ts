@@ -9,7 +9,12 @@ import type {
   PanelRegion,
   PanelAnchor,
   PanelScope,
+  PanelCloseReason,
 } from '@pi/types';
+import {
+  clearPendingPanelCloseReason,
+  notePanelCloseReason,
+} from '@/lib/panel-close-reasons';
 
 export type PanelKeepAlive = 'always' | 'lru' | 'never';
 // Region/anchor/scope belong to the manifest contract (plugins declare them),
@@ -914,6 +919,7 @@ export const usePanelStore = create<PanelStoreState>()(
           const guard = closeGuards.get(key);
           if (guard && !guard()) return;
         }
+        notePanelCloseReason(key, opts?.reason);
         tabKeepAliveOverrides.delete(key);
         set((s) => {
           const selected = s.openPanelIds[region];
@@ -1005,10 +1011,16 @@ export const usePanelStore = create<PanelStoreState>()(
         }));
       },
 
-      requestCloseTab: async (region, key) => {
-        if (closeInFlight.has(key)) return false;
+      requestCloseTab: async (region, key, opts) => {
+        if (closeInFlight.has(key)) {
+          clearPendingPanelCloseReason(key);
+          return false;
+        }
         const guard = closeGuards.get(key);
-        if (guard && !guard()) return false;
+        if (guard && !guard()) {
+          clearPendingPanelCloseReason(key);
+          return false;
+        }
 
         const entry = usePanelStore.getState().panels.find((p) => p.id === panelIdOfTab(key));
         if (entry && entry.source !== 'host' && entry.pluginId && entry.panelId) {
@@ -1028,7 +1040,10 @@ export const usePanelStore = create<PanelStoreState>()(
                   tabId: key,
                 })) as { allow?: boolean } | undefined)
               : undefined;
-            if (response && response.allow === false) return false;
+            if (response && response.allow === false) {
+              clearPendingPanelCloseReason(key);
+              return false;
+            }
           } catch {
             // A dead backend must not trap the user; the host already treats
             // an absent view as "nothing to save".
@@ -1037,7 +1052,10 @@ export const usePanelStore = create<PanelStoreState>()(
           }
         }
 
-        usePanelStore.getState().closeTab(region, key, { skipGuard: true });
+        usePanelStore.getState().closeTab(region, key, {
+          skipGuard: true,
+          ...(opts?.reason ? { reason: opts.reason } : {}),
+        });
         return true;
       },
 
@@ -1819,7 +1837,11 @@ export interface PanelStoreState {
     },
   ) => void;
   /** Close a tab (it leaves the strip; active falls to a neighbour). */
-  closeTab: (region: PanelRegion, key: string, opts?: { skipGuard?: boolean }) => void;
+  closeTab: (
+    region: PanelRegion,
+    key: string,
+    opts?: { skipGuard?: boolean; reason?: PanelCloseReason },
+  ) => void;
   /** Called before closeTab; returning false aborts the close. */
   registerCloseGuard: (key: string, guard: () => boolean) => void;
   unregisterCloseGuard: (key: string) => void;
@@ -1829,7 +1851,11 @@ export interface PanelStoreState {
    * The user-initiated close path: host close guards, then the plugin's
    * beforeClose (if any), then closeTab. Resolves true when the tab closed.
    */
-  requestCloseTab: (region: PanelRegion, key: string) => Promise<boolean>;
+  requestCloseTab: (
+    region: PanelRegion,
+    key: string,
+    opts?: { reason?: PanelCloseReason },
+  ) => Promise<boolean>;
   /**
    * Show `key` side by side with a second tab of the same multi-instance
    * panel (an existing empty tab, else a new instance). No-op for panels that

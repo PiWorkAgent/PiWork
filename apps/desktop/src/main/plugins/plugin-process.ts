@@ -9,6 +9,8 @@ import type {
   PluginToolContent,
   PluginToolResultMessage,
   PluginToHostMessage,
+  PluginTabClosedInfo,
+  PluginTabInfo,
   UiNode,
 } from '@pi/types';
 
@@ -57,6 +59,11 @@ export class PluginProcess {
   private closePending = new Map<
     string,
     { resolve: (allow: boolean) => void; timer: NodeJS.Timeout }
+  >();
+  /** tab-describe requests waiting for the backend's answer (protocol 14). */
+  private describePending = new Map<
+    string,
+    { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
   >();
 
   constructor(opts: { pluginId: string; backendPath: string; dataDir: string; appVersion: string }) {
@@ -116,7 +123,6 @@ export class PluginProcess {
           this.readyReject = null;
         }
         this.restartCount = 0;
-        this.onStateChange?.('active');
         break;
       case 'call':
         this.onCapabilityCall?.(msg);
@@ -145,6 +151,16 @@ export class PluginProcess {
         }
         break;
       }
+      case 'tab-describe-result': {
+        const pending = this.describePending.get(msg.id);
+        if (pending) {
+          this.describePending.delete(msg.id);
+          clearTimeout(pending.timer);
+          if (msg.error) pending.reject(new Error(msg.error));
+          else pending.resolve(msg.result);
+        }
+        break;
+      }
       case 'log':
         console.log(`[plugin:${this.pluginId}] [${msg.level}] ${msg.message}`);
         break;
@@ -155,13 +171,19 @@ export class PluginProcess {
     // A crashed backend cannot hold a buffer any more: a pending close prompt
     // must not block the user.
     this.resolveCloseRequests(true);
+    this.rejectDescribeRequests(new Error(`backend crashed (exit code ${code})`));
     if (this.restartCount < MAX_RESTARTS) {
       const delay = RESTART_BACKOFF_MS[Math.min(this.restartCount, RESTART_BACKOFF_MS.length - 1)];
       this.restartCount++;
       this.onStateChange?.('crashed', `exit code ${code}, restarting in ${delay}ms`);
       this.restartTimer = setTimeout(() => {
         this.start()
-          .then(() => this.sendInit())
+          .then(() => {
+            // Init first, then announce active — host state replay (session,
+            // tab-sync) must arrive after the backend has booted.
+            this.sendInit();
+            this.onStateChange?.('active');
+          })
           .catch((err) => {
             console.error(`[plugin:${this.pluginId}] restart failed:`, err);
             this.onStateChange?.('error', err.message);
@@ -315,6 +337,52 @@ export class PluginProcess {
     this.closePending.clear();
   }
 
+  // ── Logical tab lifecycle (protocol 14) ──
+
+  sendTabSync(tabs: PluginTabInfo[]): void {
+    this.post({ type: 'tab-sync', tabs });
+  }
+
+  sendTabLifecycle(
+    type: 'tab-opened' | 'tab-activated' | 'tab-deactivated' | 'tab-updated',
+    tab: PluginTabInfo,
+  ): void {
+    this.post({ type, tab });
+  }
+
+  sendTabClosed(info: PluginTabClosedInfo): void {
+    this.post({ type: 'tab-closed', info });
+  }
+
+  /** Ask the backend to describe one of its tabs on demand. */
+  describeTab(
+    panelId: string,
+    tabId: string,
+    level: 'summary' | 'detail',
+    timeoutMs = 8_000,
+  ): Promise<unknown> {
+    if (!this.child || this.disposed) {
+      return Promise.reject(new Error('backend not running'));
+    }
+    const id = 'tabd-' + ++this.commandSeq;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.describePending.delete(id);
+        reject(new Error(`tab-describe timed out (${tabId})`));
+      }, timeoutMs);
+      this.describePending.set(id, { resolve, reject, timer });
+      this.post({ type: 'tab-describe', id, panelId, tabId, level });
+    });
+  }
+
+  private rejectDescribeRequests(err: Error): void {
+    for (const pending of this.describePending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(err);
+    }
+    this.describePending.clear();
+  }
+
   /** Push a host event (e.g. browser.urlChanged) to the backend. */
   pushHostEvent(event: string, data?: unknown): void {
     this.post({ type: 'host-event', event, data });
@@ -351,6 +419,7 @@ export class PluginProcess {
     }
     this.contextPending.clear();
     this.resolveCloseRequests(true);
+    this.rejectDescribeRequests(new Error('backend disposed'));
     if (this.child) {
       this.child.kill();
       this.child = null;

@@ -213,6 +213,15 @@ export function validateManifestForHost(manifest: PluginManifest, appVersion: st
   }
 }
 
+export interface MarketplaceOptions {
+  /**
+   * Candidate URLs for a download URL, in order. Main passes the
+   * download-source resolver: with a mirror configured a GitHub URL yields
+   * `[mirrored, original]`, so a failed mirror falls back to GitHub.
+   */
+  resolveUrls?: (url: string) => string[];
+}
+
 /**
  * Static-index marketplace: fetch catalog, download + verify zips,
  * extract to .staging, validate, and atomically install into the user
@@ -220,11 +229,13 @@ export function validateManifestForHost(manifest: PluginManifest, appVersion: st
  */
 export class PluginMarketplace {
   private readonly registry: PluginRegistry;
+  private readonly resolveUrls: (url: string) => string[];
   private indexCache: { at: number; url: string; index: MarketIndex } | null = null;
   private readonly cacheMs = 60_000;
 
-  constructor(registry: PluginRegistry) {
+  constructor(registry: PluginRegistry, options: MarketplaceOptions = {}) {
     this.registry = registry;
+    this.resolveUrls = options.resolveUrls ?? ((url) => [url]);
   }
 
   /** Registry index URL: _state.json#registry, the env override, or the default. */
@@ -306,6 +317,28 @@ export class PluginMarketplace {
       if (!existsSync(url)) throw new Error(`registry file not found: ${url}`);
       return readFileSync(url);
     }
+    const candidates = this.resolveUrls(url);
+    let lastError: unknown = null;
+    for (const candidate of candidates) {
+      try {
+        return await this.fetchFrom(candidate, options);
+      } catch (err) {
+        // A user cancel is final; neither retrying nor falling back ignores it.
+        if (options.signal?.aborted) throw err;
+        lastError = err;
+        if (candidates.length > 1) {
+          console.warn(`[plugins] ${candidate} failed (${errorText(err)}); trying next source`);
+        }
+      }
+    }
+    throw lastError ?? new Error(`下载失败: ${url}`);
+  }
+
+  /** One source with the existing dead-connection retry. */
+  private async fetchFrom(
+    url: string,
+    options: { signal?: AbortSignal; onProgress?: DownloadProgressListener } = {},
+  ): Promise<Buffer> {
     for (let attempt = 1; ; attempt++) {
       try {
         return await this.fetchRemote(url, options);

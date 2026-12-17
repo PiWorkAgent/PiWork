@@ -17,6 +17,8 @@
 | Windows（x64） | `.exe` |
 | Linux（x64） | `.AppImage` 或 `.deb` |
 
+> 国内镜像：[GitCode](https://gitcode.com/Anthonybuer/PiWork/releases)（代码、最新 Release 和安装包同步一份）。安装好应用后，在「设置 → 通用 → GitHub 下载源」选择「GitCode 镜像」，自动更新和插件市场会优先走国内地址，失败时自动回落到 GitHub，下载内容仍按原 sha256 校验。
+
 > 产物暂未做 Developer ID 签名与公证（macOS 安装包内已做 ad-hoc 签名）。macOS 首次打开若提示「无法验证开发者」，打开「系统设置 → 隐私与安全性」，点「仍要打开」；若提示「已损坏，无法打开」（浏览器下载的旧版本可能这样报），先在终端执行 `xattr -dr com.apple.quarantine /Applications/PiWork.app` 再打开。Windows 会出现 SmartScreen 提示，选「更多信息」→「仍要运行」。
 
 > macOS 端要求 macOS 13（Ventura）及以上。

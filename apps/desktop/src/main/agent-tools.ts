@@ -18,6 +18,7 @@ import {
   MAX_ASK_QUESTION_CHARS,
   MAX_TODO_ITEMS,
   PANELS_TOOL_NAME,
+  PANELS_READ_TOOL_NAME,
   TODO_PRIORITIES,
   TODO_STATUSES,
   TODO_TOOL_NAME,
@@ -27,6 +28,7 @@ import {
   type AskQuestion,
   type PanelSnapshot,
   type PanelSnapshotTab,
+  type PanelTabReadResult,
   type TodoSnapshot,
   type TodoStatus,
   type UiActRequest,
@@ -102,7 +104,19 @@ export interface HostAgentToolDeps {
    * missing resolver (tests, the web build) makes `panels_list` report the
    * state as unavailable instead of failing the turn.
    */
-  readPanelSnapshot?: (sessionId: string | undefined) => Promise<PanelSnapshot | null>;
+  readPanelSnapshot?: (
+    sessionId: string | undefined,
+    options?: { includeClosed?: boolean },
+  ) => Promise<PanelSnapshot | null>;
+  /**
+   * Read one tab's current state/detail. Main resolves the tab in its ledger
+   * and, for detail, asks the owning plugin's onTabDescribe.
+   */
+  readPanelTab?: (
+    sessionId: string | undefined,
+    tabKey: string,
+    level: 'summary' | 'detail',
+  ) => Promise<PanelTabReadResult>;
   /**
    * Drive the shell UI. Resolves the window that shows the calling
    * conversation; a missing resolver (tests, the web build) makes the ui_*
@@ -199,17 +213,32 @@ export function createHostAgentTools(deps: HostAgentToolDeps): AgentCustomTool[]
       readOnly: true,
       description:
         "List what is open in the app's right column for this conversation: each panel (plugin) and the tabs " +
-        'inside it, with the file path or URL each tab is showing and which tab is focused. ' +
+        'inside it, with the file path or URL each tab is showing, its latest published state summary ' +
+        '(e.g. current page / dirty flag), and which tab is focused. Set includeClosed=true to also see ' +
+        'tabs that were recently closed. ' +
         "Open tabs are a strong signal of what the user is about to work on. Call this when they refer to " +
         "something by position instead of by name — '这个文件', '当前页面', '右边那个', 'the one I have open' — " +
         'before asking which one they mean or guessing from the file tree. Also check it before resolving a ' +
         'NAMED file or page with files_search, ls or a guessed path: if the tab is open, the exact path/URL ' +
         'is here and a filesystem search is wasted work. Useful before choosing whether to open a file ' +
-        'yourself (files_open) or act in the browser.',
-      parameters: { type: 'object', properties: {}, additionalProperties: false },
-      execute: async (toolCallId) => {
+        'yourself (files_open) or act in the browser. For a tab\'s detailed current content use panels_read.',
+      parameters: {
+        type: 'object',
+        properties: {
+          includeClosed: {
+            type: 'boolean',
+            description: 'Also include recently closed tabs (with the close reason). Default false.',
+          },
+        },
+        additionalProperties: false,
+      },
+      execute: async (toolCallId, params) => {
         const sessionId = sessionForToolCall(toolCallId);
-        const snapshot = await deps.readPanelSnapshot?.(sessionId);
+        const includeClosed = params?.includeClosed === true;
+        const snapshot = await deps.readPanelSnapshot?.(
+          sessionId,
+          includeClosed ? { includeClosed: true } : undefined,
+        );
         if (!snapshot) {
           return {
             content: [
@@ -224,6 +253,50 @@ export function createHostAgentTools(deps: HostAgentToolDeps): AgentCustomTool[]
         return {
           content: [{ type: 'text' as const, text: formatPanelSnapshot(snapshot) }],
           details: { available: true, sessionId, snapshot },
+        };
+      },
+    },
+    {
+      name: PANELS_READ_TOOL_NAME,
+      label: PANELS_READ_TOOL_NAME,
+      readOnly: true,
+      description:
+        "Read one right-column tab's current state or detail by its tabKey (get the key from panels_list). " +
+        "level='summary' returns the published summary state; level='detail' asks the owning plugin for a " +
+        'bounded description / visible content of the tab (e.g. current document page, selection, outline). ' +
+        'Use this when the user asks about what a specific open tab shows; use the plugin\'s own tools to ' +
+        'read or edit full documents, and ui_observe only as a fallback for arbitrary page controls.',
+      parameters: {
+        type: 'object',
+        properties: {
+          tabKey: {
+            type: 'string',
+            description: 'The tab key from panels_list / ui_state (e.g. "plugin:com.pi.files:viewer##a1b2").',
+          },
+          level: {
+            type: 'string',
+            enum: ['summary', 'detail'],
+            description: 'summary = published state only; detail = ask the plugin for current details (default).',
+          },
+        },
+        required: ['tabKey'],
+        additionalProperties: false,
+      },
+      execute: async (toolCallId, params) => {
+        const sessionId = sessionForToolCall(toolCallId);
+        const tabKey = typeof params.tabKey === 'string' ? params.tabKey.trim() : '';
+        if (!tabKey) throw new Error('panels_read: 缺少 tabKey。');
+        const level = params.level === 'summary' ? 'summary' : 'detail';
+        if (!deps.readPanelTab) {
+          return {
+            content: [{ type: 'text' as const, text: '标签详情不可用：当前环境没有标签登记簿。' }],
+            details: { available: false, tabKey, level },
+          };
+        }
+        const result = await deps.readPanelTab(sessionId, tabKey, level);
+        return {
+          content: [{ type: 'text' as const, text: formatPanelTabRead(result) }],
+          details: result,
         };
       },
     },
@@ -498,6 +571,64 @@ function tabDetail(tab: PanelSnapshotTab): string {
   }
 }
 
+function formatTabState(tab: PanelSnapshotTab): string {
+  const parts: string[] = [];
+  if (tab.stateSummary) parts.push(tab.stateSummary);
+  if (tab.stateFields) {
+    const fields = Object.entries(tab.stateFields)
+      .slice(0, 8)
+      .map(([key, value]) => `${key}=${String(value)}`);
+    if (fields.length > 0) parts.push(fields.join(', '));
+  }
+  if (tab.dirty === true && !/未保存|unsaved|dirty/i.test(tab.stateSummary ?? '')) {
+    parts.push('未保存');
+  }
+  return parts.join(' · ');
+}
+
+const CLOSE_REASON_LABEL: Record<string, string> = {
+  user: '用户关闭',
+  agent: 'Agent 关闭',
+  'window-close': '窗口关闭',
+  'session-delete': '对话删除',
+  'plugin-disabled': '插件停用',
+  uninstall: '插件卸载',
+};
+
+function formatPanelTabRead(result: PanelTabReadResult): string {
+  if (!result.available) {
+    const lines = [`无法读取标签「${result.tabKey}」：${result.error ?? '未知原因'}`];
+    if (result.state?.summary) lines.push(`已有摘要：${result.state.summary}`);
+    return lines.join('\n');
+  }
+  const title = result.title ?? result.tabKey;
+  const resource = result.resource && result.resource !== title ? ` — ${result.resource}` : '';
+  const lines = [`标签：${title}${resource}`];
+  if (result.state) {
+    const parts: string[] = [];
+    if (result.state.summary) parts.push(result.state.summary);
+    if (result.state.fields) {
+      const fields = Object.entries(result.state.fields)
+        .slice(0, 12)
+        .map(([key, value]) => `${key}=${String(value)}`);
+      if (fields.length > 0) parts.push(fields.join(', '));
+    }
+    if (result.state.dirty === true) parts.push('未保存');
+    if (parts.length > 0) lines.push(`状态：${parts.join(' · ')}`);
+  }
+  if (result.text) {
+    lines.push('', result.text);
+  } else if (result.level === 'detail') {
+    lines.push(
+      '',
+      '该标签没有提供详情接口；可以先用 panels_list 查看摘要，或使用对应插件的工具 / ui_observe。',
+    );
+  } else if (!result.state?.summary) {
+    lines.push('', '该标签没有发布状态摘要。');
+  }
+  return lines.join('\n');
+}
+
 /**
  * The model-facing text: one block per panel, one line per tab, the focused
  * tab marked. Paths are full so a later read/open needs no guessing.
@@ -530,10 +661,23 @@ function formatPanelSnapshot(snapshot: PanelSnapshot): string {
       const detail = tabDetail(tab);
       const detailText = detail && detail !== label ? ` — ${detail}` : '';
       lines.push(`  ${tab.focused ? '[当前] ' : ''}${label}${detailText}`);
+      const stateText = formatTabState(tab);
+      if (stateText) lines.push(`    状态：${stateText}`);
     }
   }
   if (!snapshot.columnOpen && snapshot.onScreen) {
     lines.push('（右栏当前是收起的；标签仍然算打开。）');
+  }
+  if (snapshot.recentlyClosed && snapshot.recentlyClosed.length > 0) {
+    lines.push('最近关闭：');
+    for (const closed of snapshot.recentlyClosed.slice(0, 10)) {
+      const label = closed.tabTitle ?? closed.resource ?? closed.panelTitle ?? closed.key;
+      const resource =
+        closed.resource && closed.resource !== label ? ` — ${closed.resource}` : '';
+      const reason = CLOSE_REASON_LABEL[closed.reason] ?? closed.reason;
+      const state = closed.lastState?.summary ? `（${closed.lastState.summary}）` : '';
+      lines.push(`  - ${label}${resource}${state} · ${reason}`);
+    }
   }
   return lines.join('\n') + away;
 }
@@ -588,9 +732,20 @@ function createUiStateTool(deps: HostAgentToolDeps): AgentCustomTool {
       if (!result.ok || !result.state) {
         throw new Error(result.error ?? '读取 UI 状态失败');
       }
+      // Prefer the host ledger's right-column view: it adds plugin-published
+      // state summaries that the renderer's pure store does not know.
+      let state = result.state;
+      if (deps.readPanelSnapshot) {
+        try {
+          const ledgerPanels = await deps.readPanelSnapshot(sessionId);
+          if (ledgerPanels) state = { ...state, panels: ledgerPanels };
+        } catch {
+          /* fall back to the renderer's snapshot */
+        }
+      }
       return {
-        content: [{ type: 'text' as const, text: formatUiState(result.state) }],
-        details: { available: true, sessionId, state: result.state },
+        content: [{ type: 'text' as const, text: formatUiState(state) }],
+        details: { available: true, sessionId, state },
       };
     },
   };

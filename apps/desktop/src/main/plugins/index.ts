@@ -15,6 +15,11 @@ import type {
   UiNode,
   PluginMessageData,
   PluginMessagePatch,
+  PanelLedgerSync,
+  PanelSnapshot,
+  PanelTabReadResult,
+  PluginTabClosedInfo,
+  PluginTabInfo,
 } from '@pi/types';
 import { PLUGIN_PROTOCOL_VERSION, isTextPath } from '@pi/types';
 import { ProcessManager } from '@main/processes/manager';
@@ -35,6 +40,7 @@ import { retryFs } from './fs-retry';
 import { shouldAutoRollback } from './install-policy';
 import type { AgentCustomTool } from '@main/agent-tools';
 import { toolContracts } from '@main/tools/contracts';
+import { PanelTabLedger, toPluginTabInfo, type TabTransition } from '@main/panels/tab-ledger';
 
 /**
  * Where plugin events go now that there can be several windows. `sessionId`
@@ -81,6 +87,8 @@ export class PluginSystem {
   readonly registry: PluginRegistry;
   readonly capabilityHub: CapabilityHub;
   readonly marketplace: PluginMarketplace;
+  /** Logical tab ledger: main's source of truth for open/closed/focus/state. */
+  readonly panelTabs = new PanelTabLedger();
   private processes = new Map<string, PluginProcess>();
   private processManager!: ProcessManager;
   /** In-flight installs, so the plugin center's 取消 button can abort them. */
@@ -152,6 +160,7 @@ export class PluginSystem {
    * guessing.
    */
   private readonly resolveSessionWorkspace?: (sessionId?: string) => string | null;
+  private readonly resolveDownloadUrls?: (url: string) => string[];
 
   constructor(opts?: {
     agentDir?: string;
@@ -180,9 +189,16 @@ export class PluginSystem {
     sessionMessages?: (sessionId: string) => Promise<Message[]>;
     /** Working-tree diff, for `changes.git` (protocol 13). */
     workspaceDiff?: (workspaceId: string) => Promise<GitDiffResult>;
+    /**
+     * Candidate download URLs for a GitHub URL (mirror first, GitHub fallback).
+     * Main passes the 设置 → 通用 → 下载源 resolver; the market uses it for
+     * both the index and the plugin zips.
+     */
+    resolveDownloadUrls?: (url: string) => string[];
   }) {
     this.eventSink = opts?.eventSink;
     this.resolveSessionWorkspace = opts?.resolveSessionWorkspace;
+    this.resolveDownloadUrls = opts?.resolveDownloadUrls;
     this.registry = new PluginRegistry({ ...opts, appVersion: app.getVersion() });
     this.processManager = new ProcessManager({
       send: (pluginId, event, data) => {
@@ -235,8 +251,14 @@ export class PluginSystem {
         this.eventSink?.sendToSession(sessionId, channel, payload),
       sessionMessages: opts?.sessionMessages,
       workspaceDiff: opts?.workspaceDiff,
+      panelTabs: {
+        setTabState: (pluginId, params) => this.panelTabs.setTabState(pluginId, params),
+        listTabs: (pluginId) => this.panelTabs.listTabsForPlugin(pluginId),
+      },
     });
-    this.marketplace = new PluginMarketplace(this.registry);
+    this.marketplace = new PluginMarketplace(this.registry, {
+      resolveUrls: opts?.resolveDownloadUrls,
+    });
   }
 
   /** Scan roots, activate enabled plugins (spawn backends), serve the protocol. */
@@ -342,6 +364,7 @@ export class PluginSystem {
         if (state === 'active') {
           this.onBackendStarted?.(pluginId);
           this.pushSessionSnapshot(proc);
+          this.pushTabSnapshot(proc, pluginId);
         }
       };
       this.processes.set(pluginId, proc);
@@ -352,6 +375,7 @@ export class PluginSystem {
       // re-requests one (its page did not reload). Let the host push new ports.
       this.onBackendStarted?.(pluginId);
       this.pushSessionSnapshot(proc);
+      this.pushTabSnapshot(proc, pluginId);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[plugins] activate ${pluginId} failed:`, message);
@@ -496,6 +520,130 @@ export class PluginSystem {
   /** The conversation currently on screen (null = none). */
   getActiveSession(): string | null {
     return this.activeSessionId;
+  }
+
+  // ── Logical panel-tab ledger (protocol 14) ──
+
+  /** Apply the renderer's latest full tab snapshot for a window. */
+  syncWindowTabs(windowId: number, sync: PanelLedgerSync): { ok: boolean } {
+    const transitions = this.panelTabs.replaceWindow(windowId, sync);
+    this.dispatchTabTransitions(transitions);
+    return { ok: true };
+  }
+
+  /** A window closed: every tab in it is closed with reason `window-close`. */
+  closeWindowTabs(windowId: number): void {
+    this.dispatchTabTransitions(this.panelTabs.closeWindow(windowId));
+  }
+
+  private enrichTabInfo(tab: PluginTabInfo): PluginTabInfo {
+    if (tab.workspaceId || !tab.sessionId) return tab;
+    const workspaceId = this.resolveSessionWorkspace?.(tab.sessionId);
+    return workspaceId ? { ...tab, workspaceId } : tab;
+  }
+
+  private dispatchTabTransitions(transitions: TabTransition[]): void {
+    for (const transition of transitions) {
+      if (transition.type === 'closed') {
+        const pluginId = transition.info.pluginId;
+        if (!pluginId) continue;
+        const proc = this.processes.get(pluginId);
+        if (!proc || !proc.running) continue;
+        const info = this.enrichTabClosed(transition.info);
+        proc.sendTabClosed(info);
+        continue;
+      }
+      const pluginId = transition.tab.pluginId;
+      if (!pluginId) continue;
+      const proc = this.processes.get(pluginId);
+      if (!proc || !proc.running) continue;
+      const eventType =
+        transition.type === 'opened'
+          ? 'tab-opened'
+          : transition.type === 'activated'
+            ? 'tab-activated'
+            : transition.type === 'deactivated'
+              ? 'tab-deactivated'
+              : 'tab-updated';
+      proc.sendTabLifecycle(eventType, this.enrichTabInfo(toPluginTabInfo(transition.tab)));
+    }
+  }
+
+  private enrichTabClosed(info: PluginTabClosedInfo): PluginTabClosedInfo {
+    if (info.workspaceId || !info.sessionId) return info;
+    const workspaceId = this.resolveSessionWorkspace?.(info.sessionId);
+    return workspaceId ? { ...info, workspaceId } : info;
+  }
+
+  /** Push the current open-tab set to a freshly (re)started backend. */
+  private pushTabSnapshot(proc: PluginProcess, pluginId: string): void {
+    try {
+      const tabs = this.panelTabs.listTabsForPlugin(pluginId).map((tab) => this.enrichTabInfo(tab));
+      proc.sendTabSync(tabs);
+    } catch { /* best-effort — tab.sync is idempotent */ }
+  }
+
+  /** The compact per-turn ambient right-column context for a conversation. */
+  ambientPanelContext(sessionId?: string | null): string | null {
+    return this.panelTabs.ambientContextFor(sessionId);
+  }
+
+  /** Ledger-backed snapshot for the agent's `panels_list` tool. */
+  panelSnapshotForSession(
+    sessionId?: string | null,
+    options?: { includeClosed?: boolean },
+  ): PanelSnapshot | null {
+    return this.panelTabs.snapshotForSession(sessionId, options);
+  }
+
+  /** Resolve one tab and (for detail) ask its plugin's `onTabDescribe`. */
+  async readPanelTab(
+    sessionId: string | null | undefined,
+    tabKey: string,
+    level: 'summary' | 'detail',
+  ): Promise<PanelTabReadResult> {
+    const record = this.panelTabs.findTab(sessionId, tabKey);
+    if (!record) {
+      return {
+        available: false,
+        tabKey,
+        level,
+        error: '找不到这个标签：它可能已经关闭，或属于其他对话。',
+      };
+    }
+    const manifestPanelId = record.pluginId && record.panelId.startsWith(`plugin:${record.pluginId}:`)
+      ? record.panelId.slice(`plugin:${record.pluginId}:`.length)
+      : record.panelId;
+    const base: PanelTabReadResult = {
+      available: true,
+      tabKey,
+      level,
+      title: record.tabTitle ?? record.panelTitle,
+      ...(record.resource ? { resource: record.resource } : {}),
+      ...(record.state ? { state: record.state } : {}),
+    };
+    if (!record.pluginId) return base;
+    if (level === 'summary') return base;
+    const proc = this.processes.get(record.pluginId);
+    if (!proc || !proc.running) {
+      return {
+        ...base,
+        available: false,
+        error: `插件「${record.pluginId}」的后端没有运行，暂时无法读取详情。`,
+      };
+    }
+    try {
+      const result = await proc.describeTab(manifestPanelId, record.tabKey, level);
+      const text =
+        typeof result === 'string' ? result : JSON.stringify(result, null, 2) ?? String(result);
+      return { ...base, text };
+    } catch (err) {
+      return {
+        ...base,
+        available: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   /**
@@ -763,7 +911,7 @@ export class PluginSystem {
   ): Promise<PluginReadmeResult> {
     const entry = await this.marketplace.getEntry(pluginId);
     if (!entry) return { ok: false, error: 'plugin not found in market' };
-    return readMarketReadme(entry, language);
+    return readMarketReadme(entry, language, { resolveUrls: this.resolveDownloadUrls });
   }
 
   /** Install (or update) a plugin from the marketplace catalog. */

@@ -378,6 +378,13 @@ export type PluginPermission = string;
  *     `readOnly` on tool contributions (mirrors MCP's `readOnlyHint`). All
  *     additive — protocol 3/4 plugins load unchanged, floor stays 3.
  *
+ * 14 — added reliable logical tab lifecycle (`tab-opened`, `tab-activated`,
+ *     `tab-deactivated`, `tab-updated`, `tab-closed`, `tab-sync`,
+ *     `tab-describe`) and the `panel.setState` / `panel.listTabs` host
+ *     capabilities. Logical tabs exist even when their view is hibernated,
+ *     and `tab-closed` is emitted by the host's TabRegistry with a reason.
+ *     Purely additive; older backends ignore unknown messages.
+ *
  * 4 — added the `card-event` host→plugin message and the SDK's `onCardEvent`
  *     callback: declarative cards returned by tools (messageRenderers) can
  *     now carry interactive Buttons/Inputs, and the interaction flows back to
@@ -391,7 +398,7 @@ export type PluginPermission = string;
  *     A manifest still declaring `selectionActions` is now rejected rather than
  *     silently ignored — see the `apiVersion` note on PluginManifest.
  */
-export const PLUGIN_PROTOCOL_VERSION = 13;
+export const PLUGIN_PROTOCOL_VERSION = 14;
 
 /**
  * The OLDEST protocol version this build still loads — the lower bound of the

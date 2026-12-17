@@ -111,6 +111,15 @@ plugin({
   async onCommand() {
     return { ran: true };
   },
+  async onTabOpened(tab) {
+    callbacks.set('tabOpened', tab);
+  },
+  async onTabClosed(info) {
+    callbacks.set('tabClosed', info);
+  },
+  async onTabDescribe(panelId, tabId, level) {
+    return { panelId, tabId, level };
+  },
 });
 
 check('posts the ready handshake on import', toHost.some((m) => m.type === 'ready'));
@@ -280,6 +289,52 @@ check(
   (await liveCtx.panelAlive('main', 120)) === false,
 );
 answerProbes = true;
+
+// ── Protocol 14: logical tab lifecycle & state bridge ──
+const tab = { tabId: 'plugin:com.test:main##a', panelId: 'main', focused: true, sessionId: 's1' };
+deliver({ type: 'tab-opened', tab });
+deliver({
+  type: 'tab-closed',
+  info: { tabId: tab.tabId, panelId: 'main', reason: 'user', closedAt: Date.now() },
+});
+await new Promise((r) => setTimeout(r, 10));
+check(
+  'onTabOpened receives the logical tab',
+  callbacks.get('tabOpened')?.tabId === tab.tabId,
+  JSON.stringify(callbacks.get('tabOpened')),
+);
+check(
+  'onTabClosed receives the reason',
+  callbacks.get('tabClosed')?.reason === 'user',
+  JSON.stringify(callbacks.get('tabClosed')),
+);
+
+const tabStateCall = await liveCtx.setTabState({
+  panelId: 'main',
+  tabId: tab.tabId,
+  summary: '第 1 页',
+  dirty: false,
+});
+check(
+  'ctx.setTabState routes panel.setState',
+  toHost.some((m) => m.type === 'call' && m.method === 'panel.setState'),
+);
+check('ctx.setTabState reports ok', tabStateCall.ok === true, JSON.stringify(tabStateCall));
+
+await liveCtx.listTabs('main');
+check(
+  'ctx.listTabs routes panel.listTabs',
+  toHost.some((m) => m.type === 'call' && m.method === 'panel.listTabs'),
+);
+
+const d1 = nextCall();
+deliver({ type: 'tab-describe', id: d1, panelId: 'main', tabId: tab.tabId, level: 'detail' });
+await new Promise((r) => setTimeout(r, 10));
+check(
+  'onTabDescribe answers tab-describe',
+  toHost.find((m) => m.type === 'tab-describe-result' && m.id === d1)?.result?.level === 'detail',
+  JSON.stringify(toHost.find((m) => m.type === 'tab-describe-result' && m.id === d1)),
+);
 
 console.log(`\n${failures === 0 ? '✓ all checks passed' : `✗ ${failures} check(s) failed`}`);
 process.exit(failures ? 1 : 0);

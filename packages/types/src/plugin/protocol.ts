@@ -14,6 +14,12 @@
 
 // ── Control plane (backend ↔ main, via process.parentPort) ──
 
+import type {
+  PanelCloseReason,
+  PanelTabState,
+} from '../panel-context.js';
+
+
 export interface PluginInitMessage {
   type: 'init';
   pluginId: string;
@@ -179,6 +185,77 @@ export interface PluginMessageActionMessage {
   sessionId?: string;
 }
 
+/** One logical host tab, as the plugin backend sees it (protocol 14). */
+export interface PluginTabInfo {
+  /** Host tab key (`<panelId>` or `<panelId>##<instanceId>`). */
+  tabId: string;
+  panelId: string;
+  pluginId?: string;
+  title?: string;
+  resource?: string;
+  params?: Record<string, unknown>;
+  identity?: string;
+  sessionId?: string | null;
+  workspaceId?: string;
+  focused: boolean;
+  mounted?: boolean;
+  openedAt?: number;
+  updatedAt?: number;
+  state?: PanelTabState;
+}
+
+/** Sent to the owning plugin when a logical host tab is closed (protocol 14). */
+export interface PluginTabClosedInfo {
+  tabId: string;
+  panelId: string;
+  pluginId?: string;
+  sessionId?: string | null;
+  workspaceId?: string;
+  closedAt: number;
+  reason: PanelCloseReason;
+  last?: {
+    title?: string;
+    resource?: string;
+    params?: Record<string, unknown>;
+    state?: PanelTabState;
+  };
+}
+
+/** Main → backend: a logical tab opened/activated/deactivated/updated. */
+export interface PluginTabLifecycleMessage {
+  type: 'tab-opened' | 'tab-activated' | 'tab-deactivated' | 'tab-updated';
+  tab: PluginTabInfo;
+}
+
+/** Main → backend: a tab was finally closed; never follows a veto. */
+export interface PluginTabClosedMessage {
+  type: 'tab-closed';
+  info: PluginTabClosedInfo;
+}
+
+/** Main → backend: complete set of still-open tabs of this plugin. */
+export interface PluginTabSyncMessage {
+  type: 'tab-sync';
+  tabs: PluginTabInfo[];
+}
+
+/** Main → backend: ask the plugin to describe one of its tabs on demand. */
+export interface PluginTabDescribeMessage {
+  type: 'tab-describe';
+  id: string;
+  panelId: string;
+  tabId: string;
+  level: 'summary' | 'detail';
+}
+
+/** Backend → main: result of a PluginTabDescribeMessage. */
+export interface PluginTabDescribeResultMessage {
+  type: 'tab-describe-result';
+  id: string;
+  result?: unknown;
+  error?: string;
+}
+
 export interface PluginLogMessage {
   type: 'log';
   level: 'debug' | 'info' | 'warn' | 'error';
@@ -221,6 +298,10 @@ export type HostToPluginMessage =
   | PluginCardEventMessage
   | PluginMessageActionMessage
   | PluginPanelBeforeCloseMessage
+  | PluginTabLifecycleMessage
+  | PluginTabClosedMessage
+  | PluginTabSyncMessage
+  | PluginTabDescribeMessage
   | PluginShutdownMessage;
 
 export type PluginToHostMessage =
@@ -230,6 +311,7 @@ export type PluginToHostMessage =
   | PluginToolResultMessage
   | PluginContextResultMessage
   | PluginPanelBeforeCloseResultMessage
+  | PluginTabDescribeResultMessage
   | PluginLogMessage;
 
 // ── Data plane (backend ↔ plugin UI, over the MessagePort pair) ──
@@ -296,6 +378,10 @@ export type CapabilityMethod =
   | 'panel.close'
   /** Pin/release one tab's keep-alive (an unsaved editor buffer). */
   | 'panel.setTabState'
+  /** Publish model-visible summary state for one of this plugin's tabs (protocol 14). */
+  | 'panel.setState'
+  /** List this plugin's currently open logical tabs (protocol 14). */
+  | 'panel.listTabs'
   /** Workspace-scoped file IO (protocol 11): refuses paths outside the root. */
   | 'workspace.file.read'
   | 'workspace.file.write'

@@ -6,7 +6,12 @@
  * a switch that cannot work.
  */
 
-import type { ProxySettings, ProxyState } from '@pi/types';
+import type {
+  DownloadSourceSettings,
+  DownloadSourceState,
+  ProxySettings,
+  ProxyState,
+} from '@pi/types';
 import { electronApi, invokeWhenReady } from '@/lib/electron-ipc';
 import { hasDesktopWindowApi } from '@/lib/window-identity';
 
@@ -30,4 +35,11 @@ export const proxyApi = {
    */
   set: (patch: Partial<ProxySettings>): Promise<ProxyState> =>
     invoke('pi:proxy:set', patch) as Promise<ProxyState>,
+};
+
+/** 设置 → 通用 → 下载源: GitHub direct or a mirror prefix. */
+export const downloadSourceApi = {
+  get: (): Promise<DownloadSourceState> => invoke('pi:download-source:get') as Promise<DownloadSourceState>,
+  set: (patch: Partial<DownloadSourceSettings>): Promise<DownloadSourceState> =>
+    invoke('pi:download-source:set', patch) as Promise<DownloadSourceState>,
 };

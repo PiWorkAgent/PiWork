@@ -31,7 +31,12 @@ import { TodoService, registerTodoIpc } from '@main/todos';
 import { ToolSettingsService, registerToolSettingsIpc } from '@main/preferences/tools';
 import { PluginMessageSettingsService } from '@main/preferences/plugin-messages';
 import { StorageService, registerStorageIpc, applyStorageSettings } from '@main/storage';
-import { ProxyService, registerProxyIpc } from '@main/network';
+import {
+  DownloadSourceService,
+  ProxyService,
+  registerDownloadSourceIpc,
+  registerProxyIpc,
+} from '@main/network';
 import { UpdateManager, UpdatePrefsService, UpdateService, registerUpdateIpc } from '@main/updater';
 import { VoiceSettingsService } from '@main/voice/settings';
 import { resolveVoiceProvider } from '@main/voice/registry';
@@ -44,6 +49,7 @@ import { installToolContractGate } from '@main/tools/contracts';
 import { windows } from '@main/windows';
 import { WindowStateStore } from '@main/window-state';
 import { installApplicationMenu } from '@main/menu';
+import { registerE2eBridge } from '@main/e2e/bridge';
 import type { ToolCatalogEntry } from '@pi/types';
 
 /**
@@ -54,6 +60,14 @@ import type { ToolCatalogEntry } from '@pi/types';
  * the bundle being executed): Dock tooltip, app menu, userData folder.
  */
 app.setName(APP_NAME);
+
+/**
+ * E2E runs (e2e/) point this at a throwaway directory so the test profile —
+ * settings, window layout, plugin state, logs — never touches the user's real
+ * data. Must run before anything reads `userData` (crash reporting does).
+ */
+const userDataOverride = process.env.PI_USER_DATA_DIR;
+if (userDataOverride) app.setPath('userData', userDataOverride);
 
 // Windows groups taskbar entries, toasts and jump lists by AppUserModelID.
 // electron-builder stamps the NSIS shortcut with `appId: com.pi.work`; the
@@ -75,6 +89,9 @@ if (process.platform === 'win32') {
  */
 const LEGACY_USER_DATA_DIRS = ['Pi Coding Agent', '@pi/desktop'];
 function adoptLegacySettings(): void {
+  // A throwaway E2E profile has no history to adopt, and must not write into
+  // the real appData directory while it looks.
+  if (userDataOverride) return;
   const appData = app.getPath('appData');
   const target = join(appData, APP_NAME);
   if (existsSync(target)) return;
@@ -200,12 +217,23 @@ if (!gotLock) {
     await proxyService.install();
     registerProxyIpc(proxyService);
 
+    // 设置 → 通用 → 下载源: optional mirror prefix for GitHub downloads (app
+    // installer, plugin market). Read per request, so changing it applies on
+    // the next download without a restart.
+    const downloadSource = new DownloadSourceService(
+      join(app.getPath('userData'), 'download-source.json'),
+    );
+    registerDownloadSourceIpc(downloadSource);
+
     // 设置 → 关于 → 检查更新 / 更新方式. Created after the proxy so every fetch
     // already honours the saved proxy choice. The launch check is scheduled
     // here rather than awaited: it runs in the background, and a found release
     // opens 关于 in the focused window, which is where updates live.
     const updateManager = new UpdateManager({
-      service: new UpdateService(),
+      service: new UpdateService({
+        resolveUrls: (url) => downloadSource.urls(url),
+        resolveCheckUrls: (url) => downloadSource.checkUrls(url),
+      }),
       prefs: new UpdatePrefsService(join(app.getPath('userData'), 'update-settings.json')),
       notify: (channel, payload) => windows.broadcast(channel, payload),
       openAbout: () => windows.sendToFocused('pi:update:open', null),
@@ -437,6 +465,7 @@ if (!gotLock) {
       browserRouter: windows,
       vlmAnalyzer,
       aiClient,
+      resolveDownloadUrls: (url) => downloadSource.urls(url),
       resolveSessionWorkspace,
       resolveWorkspaceRoot: resolvePluginWorkspaceRoot,
       // `changes.*` (protocol 13). Both helpers resolve their services lazily:
@@ -506,6 +535,8 @@ if (!gotLock) {
       customToolsProvider: () => [...hostTools, ...pluginSystem.aggregateTools()],
       getGlobalDisabledTools: () => toolSettings.getDisabled(),
       pluginDocsProvider: () => pluginSystem.listPluginDocs(),
+      panelContextProvider: (sessionId) =>
+        pluginSystem.ambientPanelContext(sessionId ?? null),
       mcp: {
         enabled: (cwd) => mcpStore.hasEnabledServers(cwd),
         extensionOptions: () => ({
@@ -597,6 +628,7 @@ if (!gotLock) {
       },
       onSessionDeleted: (sessionId) => {
         sessionWorkspaces.delete(sessionId);
+        pluginSystem.panelTabs.forgetSession(sessionId);
         askService.cancelSession(sessionId);
         todoService.remove(sessionId);
         windows.releaseActiveSession(sessionId);
@@ -646,7 +678,25 @@ if (!gotLock) {
         if (!ctx?.workspacePath) return null;
         return { id: ctx.workspaceId ?? ctx.workspacePath, path: ctx.workspacePath };
       },
-      readPanelSnapshot: (sessionId) => windows.rightPanelSnapshot(sessionId),
+      readPanelSnapshot: async (sessionId, options) => {
+        const ledgerSnapshot = pluginSystem.panelSnapshotForSession(sessionId ?? null, options);
+        if (ledgerSnapshot) {
+          return windows.enrichPanelSnapshotForSession(sessionId, ledgerSnapshot);
+        }
+        // Before the renderer's first ledger sync (or in tests), fall back to
+        // the renderer round trip.
+        const snapshot = await windows.rightPanelSnapshot(sessionId);
+        if (!snapshot) return null;
+        if (options?.includeClosed) {
+          const merged = pluginSystem.panelSnapshotForSession(sessionId ?? null, options);
+          if (merged?.recentlyClosed) {
+            return { ...snapshot, recentlyClosed: merged.recentlyClosed };
+          }
+        }
+        return snapshot;
+      },
+      readPanelTab: (sessionId, tabKey, level) =>
+        pluginSystem.readPanelTab(sessionId ?? null, tabKey, level),
       runUiCommand: (sessionId, command, timeoutMs) =>
         windows.runUiCommand(sessionId, command, timeoutMs),
       observeUi: (sessionId, request) => uiAutomation.observe(sessionId, request),
@@ -667,6 +717,10 @@ if (!gotLock) {
     // Every window gets its own panel views now; windows created later get
     // theirs inside WindowRegistry.create().
     windows.bindPlugins(pluginSystem);
+
+    // E2E-only read surface (see e2e/ and e2e/bridge.ts). Gated by env: a
+    // normal launch never registers it.
+    if (process.env.PI_E2E === '1') registerE2eBridge(pluginSystem);
 
     // A reused panel view never re-requests its backend port (its page did not
     // reload), so each window pushes a fresh pair whenever a backend
@@ -695,6 +749,7 @@ if (!gotLock) {
         pluginSystem.pushHostEvent('session.changed', undefined, { sessionId });
       },
       onClosed: (ctx, sessions) => {
+        pluginSystem.closeWindowTabs(ctx.windowId);
         for (const sessionId of sessions) {
           if (windows.hasOtherOwner(sessionId, ctx.windowId)) continue;
           permissionService.cancelSession(sessionId);

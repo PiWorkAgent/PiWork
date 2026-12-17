@@ -13,6 +13,8 @@ import {
   usePanelStore,
   panelIdOfTab,
   panelSnapshotFor,
+  buildPanelLedgerSync,
+  drainPanelCloseReasons,
   installQuitGuard,
   useCommandStore,
   usePermissionStore,
@@ -481,6 +483,51 @@ function AppContent() {
         () => undefined,
       );
     });
+  }, []);
+
+  // Report the window's logical panel-tab ledger to main on every change.
+  // Main owns the semantic record plugins and the agent read; the renderer
+  // only owns presentation state and pushes a full snapshot (main diffs it).
+  useEffect(() => {
+    const api = (window as unknown as {
+      electronAPI?: {
+        invoke?: (channel: string, ...args: unknown[]) => Promise<unknown>;
+      };
+    }).electronAPI;
+    if (!api?.invoke) return;
+    const invoke = api.invoke.bind(api);
+    let lastSent = '';
+    let disposed = false;
+    const push = () => {
+      if (disposed) return;
+      const ui = useUIStore.getState();
+      const snapshot = buildPanelLedgerSync({
+        columnOpen: ui.rightPanelOpen,
+        workspaceId: ui.activeWorkspaceId,
+      });
+      const reasons = drainPanelCloseReasons();
+      const payload = reasons ? { ...snapshot, reasons } : snapshot;
+      let encoded = '';
+      try {
+        encoded = JSON.stringify(payload);
+      } catch {
+        return;
+      }
+      if (encoded === lastSent) return;
+      lastSent = encoded;
+      void invoke('pi:panel:tabs-sync', payload).catch(() => {
+        // Main may not be ready during very early boot; the next change resends.
+        lastSent = '';
+      });
+    };
+    push();
+    const unsubPanel = usePanelStore.subscribe(push);
+    const unsubUi = useUIStore.subscribe(push);
+    return () => {
+      disposed = true;
+      unsubPanel();
+      unsubUi();
+    };
   }, []);
 
   // The window is about to close (red button, Cmd+Q, the menu). Buffers that

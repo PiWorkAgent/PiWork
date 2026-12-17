@@ -17,6 +17,8 @@ Click the button above (or open [Releases](https://github.com/PiWorkAgent/PiWork
 | Windows (x64) | `.exe` |
 | Linux (x64) | `.AppImage` or `.deb` |
 
+> China mirror: [GitCode](https://gitcode.com/Anthonybuer/PiWork/releases) (code, the latest release and installers are mirrored there). After installing, choose **Settings → General → GitHub download source → GitCode mirror** so in-app updates and the plugin market prefer the domestic mirror and fall back to GitHub automatically; downloads are still verified against the original sha256.
+
 > Artifacts are not Developer ID signed or notarized yet (macOS builds are ad-hoc signed). If macOS says “cannot verify the developer” on first launch, open **System Settings → Privacy & Security** and click **Open Anyway**. If it says the app “is damaged and can't be opened” (older browser-downloaded builds may report this), run `xattr -dr com.apple.quarantine /Applications/PiWork.app` in a terminal first. On Windows, SmartScreen may appear — choose **More info → Run anyway**.
 
 > macOS 13 (Ventura) or later is required.

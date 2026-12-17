@@ -29,6 +29,7 @@
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
+    "test:e2e": "node e2e/run.mjs",
     "format": "prettier --write \"**/*.{ts,tsx,js,jsx,json,css,md}\"",
     "clean": "turbo run clean",
     "pack:mac": "cd apps/desktop && pnpm pack:mac",
@@ -58,6 +59,7 @@
     }
   },
   "devDependencies": {
+    "playwright-core": "1.66.0",
     "prettier": "^3.10.1",
     "turbo": "^2.11.13",
     "typescript": "^5.9.3"
