@@ -44,6 +44,7 @@ import { installToolContractGate } from '@main/tools/contracts';
 import { windows } from '@main/windows';
 import { WindowStateStore } from '@main/window-state';
 import { installApplicationMenu } from '@main/menu';
+import { registerE2eBridge } from '@main/e2e/bridge';
 import type { ToolCatalogEntry } from '@pi/types';
 
 /**
@@ -54,6 +55,14 @@ import type { ToolCatalogEntry } from '@pi/types';
  * the bundle being executed): Dock tooltip, app menu, userData folder.
  */
 app.setName(APP_NAME);
+
+/**
+ * E2E runs (e2e/) point this at a throwaway directory so the test profile —
+ * settings, window layout, plugin state, logs — never touches the user's real
+ * data. Must run before anything reads `userData` (crash reporting does).
+ */
+const userDataOverride = process.env.PI_USER_DATA_DIR;
+if (userDataOverride) app.setPath('userData', userDataOverride);
 
 // Windows groups taskbar entries, toasts and jump lists by AppUserModelID.
 // electron-builder stamps the NSIS shortcut with `appId: com.pi.work`; the
@@ -75,6 +84,9 @@ if (process.platform === 'win32') {
  */
 const LEGACY_USER_DATA_DIRS = ['Pi Coding Agent', '@pi/desktop'];
 function adoptLegacySettings(): void {
+  // A throwaway E2E profile has no history to adopt, and must not write into
+  // the real appData directory while it looks.
+  if (userDataOverride) return;
   const appData = app.getPath('appData');
   const target = join(appData, APP_NAME);
   if (existsSync(target)) return;
@@ -688,6 +700,10 @@ if (!gotLock) {
     // Every window gets its own panel views now; windows created later get
     // theirs inside WindowRegistry.create().
     windows.bindPlugins(pluginSystem);
+
+    // E2E-only read surface (see e2e/ and e2e/bridge.ts). Gated by env: a
+    // normal launch never registers it.
+    if (process.env.PI_E2E === '1') registerE2eBridge(pluginSystem);
 
     // A reused panel view never re-requests its backend port (its page did not
     // reload), so each window pushes a fresh pair whenever a backend

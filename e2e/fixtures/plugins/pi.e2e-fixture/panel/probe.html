@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>E2E 探针</title>
+  </head>
+  <body>
+    <main data-e2e-panel="probe">
+      <h1>E2E 探针面板</h1>
+      <p id="sdk">pending</p>
+    </main>
+    <script>
+      // Static content is enough for the smoke tests; record whether the host
+      // preload injected the SDK, so a broken preload fails loudly.
+      document.getElementById('sdk').textContent = typeof window.piSDK;
+      document.documentElement.dataset.e2eReady = '1';
+    </script>
+  </body>
+</html>
