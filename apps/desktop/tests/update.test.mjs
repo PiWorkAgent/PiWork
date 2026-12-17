@@ -205,6 +205,111 @@ test('check treats the current version as up to date', async () => {
   assert.equal(result.error, null);
 });
 
+test('download falls back to the next source when a mirror fails', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'piwork-update-'));
+  const sha256 = createHash('sha256').update(payload).digest('hex');
+  const attempted = [];
+
+  const result = await serviceFor({
+    downloadsDir: dir,
+    resolveUrls: (url) => {
+      attempted.push(url);
+      return [`${base}/mirror-broken?to=${encodeURIComponent(url)}`, url];
+    },
+  }).download(
+    {
+      name: 'PiWork-test.dmg',
+      url: `${base}/download/installer.dmg`,
+      size: payload.length,
+      sha256,
+    },
+    () => undefined,
+  );
+
+  assert.equal(result.ok, true);
+  assert.equal(attempted.length, 1);
+  assert.equal(readFileSync(join(dir, 'PiWork-test.dmg')).length, payload.length);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('check falls back to the next source when a mirror answers 404', async () => {
+  releaseStatus = 200;
+  release = {
+    tag_name: 'v0.3.0',
+    name: 'v0.3.0',
+    html_url: 'https://example.test/release',
+    body: '',
+    published_at: '2026-01-02T03:04:05Z',
+    assets: RELEASE_ASSETS,
+  };
+  const tried = [];
+  const result = await serviceFor({
+    resolveUrls: (url) => {
+      tried.push(url);
+      return [`${base}/mirror-broken?to=${encodeURIComponent(url)}`, url];
+    },
+  }).check();
+
+  assert.equal(result.error, null);
+  assert.equal(result.hasUpdate, true);
+  assert.equal(tried.length, 1);
+  assert.equal(tried[0], `${base}/repos/owner/repo/releases/latest`);
+});
+
+test('check reads the static GitCode manifest before the GitHub API', async () => {
+  releaseStatus = 404; // the API candidate would fail if it were tried first
+  const sha = createHash('sha256').update(payload).digest('hex');
+  let apiHits = 0;
+  const manifestServer = createServer((req, res) => {
+    if (req.url === '/latest.json') {
+      res.setHeader('content-type', 'application/json');
+      res.end(
+        JSON.stringify({
+          version: '0.3.0',
+          tag: 'v0.3.0',
+          name: 'PiWork 0.3.0',
+          body: '## 国内镜像说明',
+          publishedAt: '2026-01-02T03:04:05Z',
+          releaseUrl: 'https://gitcode.com/Anthonybuer/PiWork/releases',
+          assets: [
+            {
+              name: 'PiWork-0.3.0-arm64.dmg',
+              size: payload.length,
+              sha256: sha,
+              url: 'https://github.com/PiWorkAgent/PiWork/releases/download/v0.3.0/PiWork-0.3.0-arm64.dmg',
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    apiHits += 1;
+    res.statusCode = 500;
+    res.end('should not be reached');
+  });
+  await new Promise((resolve) => manifestServer.listen(0, '127.0.0.1', resolve));
+  const manifestBase = `http://127.0.0.1:${manifestServer.address().port}`;
+  try {
+    const result = await serviceFor({
+      resolveCheckUrls: (url) => [`${manifestBase}/latest.json`, url],
+    }).check();
+    assert.equal(result.error, null);
+    assert.equal(result.hasUpdate, true);
+    assert.equal(result.latestVersion, '0.3.0');
+    assert.equal(result.releaseName, 'PiWork 0.3.0');
+    assert.equal(result.notes, '## 国内镜像说明');
+    assert.equal(result.asset?.name, 'PiWork-0.3.0-arm64.dmg');
+    assert.equal(result.asset?.sha256, sha);
+    assert.equal(
+      result.asset?.url,
+      'https://github.com/PiWorkAgent/PiWork/releases/download/v0.3.0/PiWork-0.3.0-arm64.dmg',
+    );
+    assert.equal(apiHits, 0);
+  } finally {
+    manifestServer.close();
+  }
+});
+
 test('check surfaces an API failure instead of throwing', async () => {
   releaseStatus = 500;
   const result = await serviceFor().check();

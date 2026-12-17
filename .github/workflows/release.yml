@@ -258,3 +258,31 @@ jobs:
           fail_on_unmatched_files: true
           # v0.2.0-beta.1 这类带后缀的 tag 自动标为预发布。
           prerelease: ${{ contains(github.ref_name, '-') }}
+
+  # ── 国内镜像：把本次 Release 同步到 GitCode ──────────────────────────
+  # 不等定时任务：Release 发出去后立刻把标签、Release 和附件同步一份，
+  # 并更新国内更新清单（channel/latest.json）。需要 Secret GITCODE_TOKEN；
+  # 定时任务（sync-gitcode.yml）会补上这里失败的内容。
+  sync-gitcode:
+    name: Sync to GitCode
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    concurrency:
+      group: sync-gitcode
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Sync PiWork to GitCode
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/sync-gitcode.mjs --scope=all --repo=PiWork

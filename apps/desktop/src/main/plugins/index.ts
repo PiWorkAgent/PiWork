@@ -160,6 +160,7 @@ export class PluginSystem {
    * guessing.
    */
   private readonly resolveSessionWorkspace?: (sessionId?: string) => string | null;
+  private readonly resolveDownloadUrls?: (url: string) => string[];
 
   constructor(opts?: {
     agentDir?: string;
@@ -188,9 +189,16 @@ export class PluginSystem {
     sessionMessages?: (sessionId: string) => Promise<Message[]>;
     /** Working-tree diff, for `changes.git` (protocol 13). */
     workspaceDiff?: (workspaceId: string) => Promise<GitDiffResult>;
+    /**
+     * Candidate download URLs for a GitHub URL (mirror first, GitHub fallback).
+     * Main passes the 设置 → 通用 → 下载源 resolver; the market uses it for
+     * both the index and the plugin zips.
+     */
+    resolveDownloadUrls?: (url: string) => string[];
   }) {
     this.eventSink = opts?.eventSink;
     this.resolveSessionWorkspace = opts?.resolveSessionWorkspace;
+    this.resolveDownloadUrls = opts?.resolveDownloadUrls;
     this.registry = new PluginRegistry({ ...opts, appVersion: app.getVersion() });
     this.processManager = new ProcessManager({
       send: (pluginId, event, data) => {
@@ -248,7 +256,9 @@ export class PluginSystem {
         listTabs: (pluginId) => this.panelTabs.listTabsForPlugin(pluginId),
       },
     });
-    this.marketplace = new PluginMarketplace(this.registry);
+    this.marketplace = new PluginMarketplace(this.registry, {
+      resolveUrls: opts?.resolveDownloadUrls,
+    });
   }
 
   /** Scan roots, activate enabled plugins (spawn backends), serve the protocol. */
@@ -901,7 +911,7 @@ export class PluginSystem {
   ): Promise<PluginReadmeResult> {
     const entry = await this.marketplace.getEntry(pluginId);
     if (!entry) return { ok: false, error: 'plugin not found in market' };
-    return readMarketReadme(entry, language);
+    return readMarketReadme(entry, language, { resolveUrls: this.resolveDownloadUrls });
   }
 
   /** Install (or update) a plugin from the marketplace catalog. */

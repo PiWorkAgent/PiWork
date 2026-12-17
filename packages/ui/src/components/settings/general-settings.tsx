@@ -1,6 +1,14 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ProxyMode, ProxySettings, ProxyState, ThemeMode } from '@pi/types';
+import type {
+  DownloadSourceMode,
+  DownloadSourceSettings,
+  DownloadSourceState,
+  ProxyMode,
+  ProxySettings,
+  ProxyState,
+  ThemeMode,
+} from '@pi/types';
 import { useTheme } from '@/hooks/use-theme';
 import { cn } from '@/lib/utils';
 import { Switch } from '@/components/ui/switch';
@@ -9,7 +17,7 @@ import { Button } from '@/components/ui/button';
 import { useUIStore } from '@/stores/ui-store';
 import { usePluginStore } from '@/stores/plugin-store';
 import { hasUsableEditorPlugin } from '@/lib/plugin-lifecycle';
-import { hasProxyApi, proxyApi } from '@/lib/network-client';
+import { downloadSourceApi, hasProxyApi, proxyApi } from '@/lib/network-client';
 import {
   useI18n,
   useLanguageStore,
@@ -36,6 +44,12 @@ const PROXY_OPTIONS: { value: ProxyMode; label: MessageKey }[] = [
   { value: 'direct', label: '直接连接' },
   { value: 'system', label: '跟随系统' },
   { value: 'manual', label: '手动配置' },
+];
+
+const DOWNLOAD_SOURCE_OPTIONS: { value: DownloadSourceMode; label: MessageKey }[] = [
+  { value: 'github', label: 'GitHub 官方' },
+  { value: 'gitcode', label: 'GitCode 镜像' },
+  { value: 'mirror', label: '自定义镜像' },
 ];
 
 /**
@@ -184,7 +198,12 @@ export function GeneralSettingsPage() {
           </span>
         </Row>
 
-        {hasProxyApi() && <ProxyRow />}
+        {hasProxyApi() && (
+          <>
+            <ProxyRow />
+            <DownloadSourceRow />
+          </>
+        )}
       </div>
 
       <p className="pb-4 pt-2 text-[0.6875rem] text-muted-foreground/70">
@@ -315,6 +334,128 @@ function ProxyRow() {
         </SelectTrigger>
         <SelectContent>
           {PROXY_OPTIONS.map((opt) => (
+            <SelectItem key={opt.value} value={opt.value}>
+              {t(opt.label)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Row>
+  );
+}
+
+/**
+ * GitHub 下载源: 应用安装包和插件市场都从 GitHub 下载，直连不畅时可以在
+ * GitHub 地址前拼接一个镜像前缀。镜像只在下载时先用，失败会自动回落到
+ * GitHub，文件仍按索引里的 sha256 校验。
+ */
+function DownloadSourceRow() {
+  const { t } = useI18n();
+  const queryClient = useQueryClient();
+  const [mode, setMode] = useState<DownloadSourceMode | null>(null);
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [ipcError, setIpcError] = useState<string | null>(null);
+
+  const { data } = useQuery({
+    queryKey: ['download-source'],
+    queryFn: () => downloadSourceApi.get(),
+    staleTime: 0,
+  });
+
+  const saved = data?.settings;
+  const activeMode = mode ?? saved?.mode ?? 'github';
+  const error = ipcError ?? data?.error ?? null;
+
+  useEffect(() => {
+    setDraft(saved?.mirror ?? '');
+  }, [saved?.mirror]);
+
+  const apply = async (patch: Partial<DownloadSourceSettings>): Promise<boolean> => {
+    setBusy(true);
+    setIpcError(null);
+    try {
+      const next: DownloadSourceState = await downloadSourceApi.set(patch);
+      queryClient.setQueryData(['download-source'], next);
+      return next.error === null;
+    } catch (err) {
+      setIpcError(err instanceof Error ? err.message : String(err));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const changeMode = (value: string) => {
+    const next = value as DownloadSourceMode;
+    setMode(next);
+    // Mirror needs an address first; the field below appears and applies on save.
+    if (next === 'mirror' && !saved?.mirror) return;
+    void apply({ mode: next }).then((ok) => {
+      if (ok) setMode(null);
+    });
+  };
+
+  const saveMirror = () => {
+    const mirror = draft.trim();
+    if (!mirror || mirror === saved?.mirror) return;
+    void apply({ mode: 'mirror', mirror }).then((ok) => {
+      if (ok) setMode(null);
+    });
+  };
+
+  const hint =
+    activeMode === 'gitcode'
+      ? t('从国内 GitCode 镜像下载安装包和插件；镜像不可用时会自动改从 GitHub 下载。')
+      : activeMode === 'mirror'
+        ? t('下载安装包和插件时先走这个镜像；镜像不可用会自动改从 GitHub 下载。')
+        : t('直接从 GitHub 下载安装包和插件。');
+
+  return (
+    <Row
+      label={t('GitHub 下载源')}
+      hint={hint}
+      footer={
+        <>
+          {error && <p className="mt-1.5 text-[0.6875rem] text-destructive">{error}</p>}
+          {activeMode === 'mirror' && (
+            <div className="mt-2">
+              <div className="flex items-center gap-2">
+                <Input
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onBlur={saveMirror}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      saveMirror();
+                    }
+                  }}
+                  placeholder="https://ghfast.top"
+                  aria-label={t('镜像地址')}
+                  spellCheck={false}
+                  autoComplete="off"
+                  className="h-8 w-[280px] font-mono text-xs"
+                />
+                {busy && (
+                  <span className="text-[0.6875rem] text-muted-foreground">{t('保存中…')}</span>
+                )}
+              </div>
+              <p className="mt-1.5 text-[0.6875rem] text-muted-foreground/70">
+                {t('在 GitHub 地址前拼接的前缀，例如 https://ghfast.top。')}
+              </p>
+            </div>
+          )}
+        </>
+      }
+    >
+      <Select value={activeMode} onValueChange={changeMode} disabled={busy}>
+        <SelectTrigger className="w-[220px]" aria-label={t('GitHub 下载源')}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {DOWNLOAD_SOURCE_OPTIONS.map((opt) => (
             <SelectItem key={opt.value} value={opt.value}>
               {t(opt.label)}
             </SelectItem>

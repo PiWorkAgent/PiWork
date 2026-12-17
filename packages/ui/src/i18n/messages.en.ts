@@ -121,6 +121,20 @@ export const EN_MESSAGES = {
   '填好后按回车或点别处保存；也可以写 socks5://主机:端口。':
     'Press Enter or click away to save. socks5://host:port works too.',
 
+  // ── GitHub download source (Settings → 通用) ──
+  'GitHub 下载源': 'GitHub download source',
+  'GitHub 官方': 'GitHub (official)',
+  'GitCode 镜像': 'GitCode mirror (China)',
+  自定义镜像: 'Custom mirror',
+  '直接从 GitHub 下载安装包和插件。': 'Download installers and plugins straight from GitHub.',
+  '从国内 GitCode 镜像下载安装包和插件；镜像不可用时会自动改从 GitHub 下载。':
+    'Download installers and plugins from the GitCode mirror in China; falls back to GitHub if the mirror fails.',
+  '下载安装包和插件时先走这个镜像；镜像不可用会自动改从 GitHub 下载。':
+    'Installers and plugins go through this mirror first; if it is unreachable the app falls back to GitHub.',
+  镜像地址: 'Mirror address',
+  '在 GitHub 地址前拼接的前缀，例如 https://ghfast.top。':
+    'Prefix prepended to the GitHub URL, e.g. https://ghfast.top.',
+
   // ── Model settings ──
   添加服务商: 'Add provider',
   编辑服务商: 'Edit provider',

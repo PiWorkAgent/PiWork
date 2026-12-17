@@ -100,6 +100,7 @@ export function readLocalReadme(
 export async function readMarketReadme(
   entry: MarketEntry,
   language: ReadmeLanguage = 'zh',
+  options: { resolveUrls?: (url: string) => string[] } = {},
 ): Promise<PluginReadmeResult> {
   const key = `${entry.id}@${entry.version}:${language}`;
   const cached = memoryCache.get(key) ?? readDiskCache(key);
@@ -110,7 +111,7 @@ export async function readMarketReadme(
   const pending = inflight.get(key);
   if (pending) return pending;
 
-  const task = fetchMarketReadme(entry, language)
+  const task = fetchMarketReadme(entry, language, options.resolveUrls)
     .then((result) => {
       if (result.ok) {
         memoryCache.set(key, result);
@@ -202,6 +203,7 @@ function githubBlobFromRaw(url: string): string | null {
 async function fetchMarketReadme(
   entry: MarketEntry,
   language: ReadmeLanguage,
+  resolveUrls?: (url: string) => string[],
 ): Promise<PluginReadmeResult> {
   const candidates = readmeCandidates(entry, language);
   if (candidates.length === 0) {
@@ -209,17 +211,22 @@ async function fetchMarketReadme(
   }
   let lastError = 'documentation not found';
   for (const candidate of candidates) {
-    try {
-      const markdown = await fetchText(candidate.url);
-      if (!markdown.trim()) continue;
-      return {
-        ok: true,
-        markdown,
-        file: candidate.file,
-        url: candidate.link ?? candidate.url,
-      };
-    } catch (err) {
-      lastError = errorText(err);
+    // Each candidate's declared GitHub URL may have a mirror equivalent; try
+    // the mirror first and fall back to the original, like other downloads.
+    const urls = resolveUrls ? resolveUrls(candidate.url) : [candidate.url];
+    for (const url of urls) {
+      try {
+        const markdown = await fetchText(url);
+        if (!markdown.trim()) continue;
+        return {
+          ok: true,
+          markdown,
+          file: candidate.file,
+          url: candidate.link ?? candidate.url,
+        };
+      } catch (err) {
+        lastError = errorText(err);
+      }
     }
   }
   return { ok: false, error: lastError, url: candidates[0].link ?? candidates[0].url };

@@ -31,7 +31,12 @@ import { TodoService, registerTodoIpc } from '@main/todos';
 import { ToolSettingsService, registerToolSettingsIpc } from '@main/preferences/tools';
 import { PluginMessageSettingsService } from '@main/preferences/plugin-messages';
 import { StorageService, registerStorageIpc, applyStorageSettings } from '@main/storage';
-import { ProxyService, registerProxyIpc } from '@main/network';
+import {
+  DownloadSourceService,
+  ProxyService,
+  registerDownloadSourceIpc,
+  registerProxyIpc,
+} from '@main/network';
 import { UpdateManager, UpdatePrefsService, UpdateService, registerUpdateIpc } from '@main/updater';
 import { VoiceSettingsService } from '@main/voice/settings';
 import { resolveVoiceProvider } from '@main/voice/registry';
@@ -212,12 +217,23 @@ if (!gotLock) {
     await proxyService.install();
     registerProxyIpc(proxyService);
 
+    // 设置 → 通用 → 下载源: optional mirror prefix for GitHub downloads (app
+    // installer, plugin market). Read per request, so changing it applies on
+    // the next download without a restart.
+    const downloadSource = new DownloadSourceService(
+      join(app.getPath('userData'), 'download-source.json'),
+    );
+    registerDownloadSourceIpc(downloadSource);
+
     // 设置 → 关于 → 检查更新 / 更新方式. Created after the proxy so every fetch
     // already honours the saved proxy choice. The launch check is scheduled
     // here rather than awaited: it runs in the background, and a found release
     // opens 关于 in the focused window, which is where updates live.
     const updateManager = new UpdateManager({
-      service: new UpdateService(),
+      service: new UpdateService({
+        resolveUrls: (url) => downloadSource.urls(url),
+        resolveCheckUrls: (url) => downloadSource.checkUrls(url),
+      }),
       prefs: new UpdatePrefsService(join(app.getPath('userData'), 'update-settings.json')),
       notify: (channel, payload) => windows.broadcast(channel, payload),
       openAbout: () => windows.sendToFocused('pi:update:open', null),
@@ -449,6 +465,7 @@ if (!gotLock) {
       browserRouter: windows,
       vlmAnalyzer,
       aiClient,
+      resolveDownloadUrls: (url) => downloadSource.urls(url),
       resolveSessionWorkspace,
       resolveWorkspaceRoot: resolvePluginWorkspaceRoot,
       // `changes.*` (protocol 13). Both helpers resolve their services lazily:
