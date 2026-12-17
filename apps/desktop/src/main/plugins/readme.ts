@@ -239,6 +239,23 @@ async function fetchText(url: string): Promise<string> {
     const res = await net.fetch(url, { signal: controller.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const bytes = Buffer.from(await res.arrayBuffer());
+    // The GitCode contents API (used by the GitCode mirror) returns
+    // `{ encoding: "base64", content: "..." }` rather than raw text.
+    if (bytes[0] === 0x7b) {
+      try {
+        const payload = JSON.parse(bytes.subarray(0, MAX_README_BYTES * 2).toString('utf-8')) as {
+          encoding?: unknown;
+          content?: unknown;
+        };
+        if (payload?.encoding === 'base64' && typeof payload.content === 'string') {
+          return Buffer.from(payload.content, 'base64')
+            .subarray(0, MAX_README_BYTES)
+            .toString('utf-8');
+        }
+      } catch {
+        // Not a JSON wrapper (e.g. a Markdown file starting with `{`) — use as-is.
+      }
+    }
     return bytes.subarray(0, MAX_README_BYTES).toString('utf-8');
   } finally {
     clearTimeout(timer);

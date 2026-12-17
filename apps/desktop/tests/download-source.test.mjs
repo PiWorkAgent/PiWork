@@ -76,7 +76,7 @@ test('gitcodeUrl maps PiWorkAgent URLs to the GitCode mirror', () => {
   );
   assert.equal(
     gitcodeUrl('https://raw.githubusercontent.com/PiWorkAgent/PiWork-Plugin-Browser/v0.16.5/README.md'),
-    'https://raw.gitcode.com/Anthonybuer/PiWork-Plugin-Browser/raw/v0.16.5/README.md',
+    'https://api.gitcode.com/api/v5/repos/Anthonybuer/PiWork-Plugin-Browser/contents/README.md?ref=v0.16.5',
   );
   // Third-party URLs and the GitHub API are not mirrored.
   assert.equal(gitcodeUrl('https://github.com/someone/else/releases/download/v1/x.zip'), null);

@@ -150,8 +150,19 @@ export function gitcodeUrl(url: string): string | null {
     return `https://gitcode.com/${GITCODE_OWNER}/${repo}${rest ? `/${rest}` : ''}`;
   }
   if (host === 'raw.githubusercontent.com') {
-    if (parts[0] !== GITCODE_GITHUB_OWNER || !parts[1] || parts.length < 4) return null;
-    return `https://raw.gitcode.com/${GITCODE_OWNER}/${parts[1]}/raw/${parts.slice(2).join('/')}`;
+    let segments: string[];
+    try {
+      segments = parsed.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    } catch {
+      return null;
+    }
+    if (segments[0] !== GITCODE_GITHUB_OWNER || !segments[1] || segments.length < 4) return null;
+    const repo = segments[1];
+    const ref = segments[2];
+    const filePath = segments.slice(3).map(encodeURIComponent).join('/');
+    // raw.gitcode.com refuses text/json previews ("暂不支持预览"); the contents
+    // API is public, returns the file base64-encoded, and readme.ts decodes it.
+    return `https://api.gitcode.com/api/v5/repos/${GITCODE_OWNER}/${encodeURIComponent(repo)}/contents/${filePath}?ref=${encodeURIComponent(ref)}`;
   }
   return null;
 }
