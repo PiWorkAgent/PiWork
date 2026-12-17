@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Mirror the PiWorkAgent GitHub org to GitCode (github.com/PiWorkAgent/* →
- * gitcode.com/Anthonybuer/*).
+ * gitcode.com/PiWorkAgent/*).
  *
  * What is synced:
  *   - code: every branch and tag of each public, non-fork repository;
@@ -41,7 +41,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 const GH_OWNER = process.env.GITHUB_OWNER ?? 'PiWorkAgent';
-const GC_OWNER = process.env.GITCODE_OWNER ?? 'Anthonybuer';
+const GC_OWNER = process.env.GITCODE_OWNER ?? 'PiWorkAgent';
 const GC_API = (process.env.GITCODE_API_URL ?? 'https://api.gitcode.com/api/v5').replace(/\/+$/, '');
 const GH_API = 'https://api.github.com';
 const CHANNEL_TAG = 'channel';
@@ -158,7 +158,7 @@ async function ensureRepo(meta) {
     log(`[dry-run] would ensure GitCode repo ${GC_OWNER}/${meta.name}`);
     return;
   }
-  const res = await gcFetch('/user/repos', {
+  const res = await gcFetch(`/orgs/${GC_OWNER}/repos`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json; charset=utf-8' },
     body: JSON.stringify({
@@ -166,7 +166,7 @@ async function ensureRepo(meta) {
       path: meta.name,
       description: meta.description,
       homepage: meta.homepage,
-      private: false,
+      public: 1,
       auto_init: false,
     }),
   });

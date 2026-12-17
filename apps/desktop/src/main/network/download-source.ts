@@ -20,7 +20,7 @@ const STORAGE_VERSION = 1;
 
 /**
  * The project's GitCode mirror: `github.com/PiWorkAgent/<repo>` maps to
- * `gitcode.com/Anthonybuer/<repo>`. Code, tags, each repo's latest release
+ * `gitcode.com/PiWorkAgent/<repo>`. Code, tags, each repo's latest release
  * assets and two small channel files are synced by
  * `.github/workflows/sync-gitcode.yml`:
  *   - PiWork: a `channel` release asset `latest.json` — updater manifest
@@ -28,7 +28,7 @@ const STORAGE_VERSION = 1;
  * They live on a `channel` release rather than raw.gitcode.com because that
  * host blocks text/json previews and returns an empty body for some files.
  */
-export const GITCODE_OWNER = 'Anthonybuer';
+export const GITCODE_OWNER = 'PiWorkAgent';
 export const GITCODE_GITHUB_OWNER = 'PiWorkAgent';
 export const GITCODE_CHANNEL_TAG = 'channel';
 export const GITCODE_UPDATE_MANIFEST_URL = `https://gitcode.com/${GITCODE_OWNER}/PiWork/releases/download/${GITCODE_CHANNEL_TAG}/latest.json`;

@@ -67,16 +67,16 @@ test('gitcodeUrl maps PiWorkAgent URLs to the GitCode mirror', () => {
     gitcodeUrl(
       'https://github.com/PiWorkAgent/PiWork-Plugin-Files/releases/download/v0.6.3/com.pi.files-0.6.3.zip',
     ),
-    'https://gitcode.com/Anthonybuer/PiWork-Plugin-Files/releases/download/v0.6.3/com.pi.files-0.6.3.zip',
+    'https://gitcode.com/PiWorkAgent/PiWork-Plugin-Files/releases/download/v0.6.3/com.pi.files-0.6.3.zip',
   );
   // The registry index lives on the channel release, not a release tag.
   assert.equal(
     gitcodeUrl('https://github.com/PiWorkAgent/PiWork-Registry/releases/latest/download/index.json'),
-    'https://gitcode.com/Anthonybuer/PiWork-Registry/releases/download/channel/index.json',
+    'https://gitcode.com/PiWorkAgent/PiWork-Registry/releases/download/channel/index.json',
   );
   assert.equal(
     gitcodeUrl('https://raw.githubusercontent.com/PiWorkAgent/PiWork-Plugin-Browser/v0.16.5/README.md'),
-    'https://api.gitcode.com/api/v5/repos/Anthonybuer/PiWork-Plugin-Browser/contents/README.md?ref=v0.16.5',
+    'https://api.gitcode.com/api/v5/repos/PiWorkAgent/PiWork-Plugin-Browser/contents/README.md?ref=v0.16.5',
   );
   // Third-party URLs and the GitHub API are not mirrored.
   assert.equal(gitcodeUrl('https://github.com/someone/else/releases/download/v1/x.zip'), null);
@@ -90,7 +90,7 @@ test('downloadUrls uses GitCode first and GitHub as fallback', () => {
       GITCODE,
     ),
     [
-      'https://gitcode.com/Anthonybuer/PiWork/releases/download/v0.4.14/PiWork-0.4.14-arm64.dmg',
+      'https://gitcode.com/PiWorkAgent/PiWork/releases/download/v0.4.14/PiWork-0.4.14-arm64.dmg',
       'https://github.com/PiWorkAgent/PiWork/releases/download/v0.4.14/PiWork-0.4.14-arm64.dmg',
     ],
   );
@@ -114,7 +114,7 @@ test('checkUrls prepends the GitCode update manifest in gitcode mode', () => {
     assert.deepEqual(service.checkUrls(api), [GITCODE_UPDATE_MANIFEST_URL, api]);
     assert.equal(
       GITCODE_UPDATE_MANIFEST_URL,
-      'https://gitcode.com/Anthonybuer/PiWork/releases/download/channel/latest.json',
+      'https://gitcode.com/PiWorkAgent/PiWork/releases/download/channel/latest.json',
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });

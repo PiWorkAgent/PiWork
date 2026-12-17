@@ -270,7 +270,7 @@ test('check reads the static GitCode manifest before the GitHub API', async () =
           name: 'PiWork 0.3.0',
           body: '## 国内镜像说明',
           publishedAt: '2026-01-02T03:04:05Z',
-          releaseUrl: 'https://gitcode.com/Anthonybuer/PiWork/releases',
+          releaseUrl: 'https://gitcode.com/PiWorkAgent/PiWork/releases',
           assets: [
             {
               name: 'PiWork-0.3.0-arm64.dmg',

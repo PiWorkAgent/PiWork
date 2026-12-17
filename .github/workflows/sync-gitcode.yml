@@ -1,6 +1,6 @@
 name: Sync to GitCode
 
-# 把 PiWorkAgent 组织下的仓库同步到 GitCode（gitcode.com/Anthonybuer）：
+# 把 PiWorkAgent 组织下的仓库同步到 GitCode（gitcode.com/PiWorkAgent）：
 #   - 每 30 分钟同步每个仓库最新的 Release（说明 + 附件）和 channel 文件；
 #   - 每 6 小时额外同步一遍所有分支和 tag；
 #   - 也可以手动指定范围/单个仓库。
