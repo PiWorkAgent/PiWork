@@ -211,9 +211,12 @@ async function fetchMarketReadme(
   }
   let lastError = 'documentation not found';
   for (const candidate of candidates) {
-    // Each candidate's declared GitHub URL may have a mirror equivalent; try
-    // the mirror first and fall back to the original, like other downloads.
+    // Alternate files are still tried through the selected download source.
     const urls = resolveUrls ? resolveUrls(candidate.url) : [candidate.url];
+    if (!urls.length) {
+      lastError = '当前下载源不提供此文档。';
+      continue;
+    }
     for (const url of urls) {
       try {
         const markdown = await fetchText(url);

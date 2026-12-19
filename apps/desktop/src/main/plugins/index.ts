@@ -190,9 +190,8 @@ export class PluginSystem {
     /** Working-tree diff, for `changes.git` (protocol 13). */
     workspaceDiff?: (workspaceId: string) => Promise<GitDiffResult>;
     /**
-     * Candidate download URLs for a GitHub URL (mirror first, GitHub fallback).
-     * Main passes the 设置 → 通用 → 下载源 resolver; the market uses it for
-     * both the index and the plugin zips.
+     * Main passes the 设置 → 通用 → 下载源 resolver so the index, plugin zips,
+     * and documentation use the selected source.
      */
     resolveDownloadUrls?: (url: string) => string[];
   }) {

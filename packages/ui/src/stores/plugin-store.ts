@@ -219,6 +219,8 @@ async function refreshInstalled(set: (partial: Partial<PluginStoreState>) => voi
   }
 }
 
+let catalogRequest = 0;
+
 export const usePluginStore = create<PluginStoreState>()((set, get) => ({
   plugins: [],
   installed: [],
@@ -313,6 +315,8 @@ export const usePluginStore = create<PluginStoreState>()((set, get) => ({
   },
 
   loadCatalog: async (force = false) => {
+    // A refresh after changing download sources supersedes any older request.
+    const request = ++catalogRequest;
     const bridge = getPluginBridge();
     if (!bridge) {
       set({ catalogError: t('当前环境不支持插件市场') });
@@ -321,12 +325,14 @@ export const usePluginStore = create<PluginStoreState>()((set, get) => ({
     set({ catalogLoading: true, catalogError: undefined });
     try {
       const res = await bridge.market.catalog(force);
+      if (request !== catalogRequest) return;
       if (res.ok) {
         set({ catalog: res.plugins ?? [], registryUrl: res.registryUrl, catalogLoading: false });
       } else {
         set({ catalogError: res.error ?? t('加载失败'), catalogLoading: false });
       }
     } catch (err) {
+      if (request !== catalogRequest) return;
       set({ catalogError: err instanceof Error ? err.message : String(err), catalogLoading: false });
     }
   },

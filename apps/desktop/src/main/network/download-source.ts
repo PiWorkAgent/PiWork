@@ -1,16 +1,10 @@
 /**
- * GitHub download source (设置 → 通用 → 下载源).
+ * Download source (设置 → 通用 → 下载源).
  *
- * The plugin market and the in-app updater both download from github.com.
- * Behind a network where github.com is unreachable, the user can point the
- * app at a mirror prefix instead — the gh-proxy convention of putting the
- * prefix in front of the original URL (`https://<mirror>/https://github.com/...`).
- *
- * The mirror is only an alternate address for the same bytes: every consumer
- * still verifies downloads against the sha256 from the release/index, and
- * every lookup falls back to the original GitHub URL when the mirror fails.
- * The choice is stored in userData/download-source.json, next to network.json,
- * and read per request so changing it needs no restart.
+ * The plugin market and in-app updater request official resources directly
+ * from GitHub, from GitCode, or through a custom mirror prefix. A failed
+ * request does not switch sources. The choice is read per request, so saving
+ * it takes effect without a restart.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -33,6 +27,7 @@ export const GITCODE_GITHUB_OWNER = 'PiWorkAgent';
 export const GITCODE_CHANNEL_TAG = 'channel';
 export const GITCODE_UPDATE_MANIFEST_URL = `https://gitcode.com/${GITCODE_OWNER}/PiWork/releases/download/${GITCODE_CHANNEL_TAG}/latest.json`;
 export const GITCODE_REGISTRY_INDEX_URL = `https://gitcode.com/${GITCODE_OWNER}/PiWork-Registry/releases/download/${GITCODE_CHANNEL_TAG}/index.json`;
+const GITHUB_UPDATE_API_URL = `https://api.github.com/repos/${GITCODE_GITHUB_OWNER}/PiWork/releases/latest`;
 
 export const DEFAULT_DOWNLOAD_SOURCE_SETTINGS: DownloadSourceSettings = {
   mode: 'github',
@@ -119,8 +114,7 @@ export function isGithubUrl(url: string): boolean {
 
 /**
  * The GitCode mirror address for a PiWork GitHub URL, or null when the URL is
- * not one the mirror hosts. Only the project org is mapped — third-party
- * GitHub URLs stay on GitHub.
+ * not one the mirror hosts. Only the project org is mapped.
  */
 export function gitcodeUrl(url: string): string | null {
   let parsed: URL;
@@ -167,27 +161,25 @@ export function gitcodeUrl(url: string): string | null {
   return null;
 }
 
-/** The URL a mirror wants for `url`, or `url` unchanged when no mirror applies. */
-export function rewriteGithubUrl(url: string, settings: DownloadSourceSettings): string {
+/** Route GitHub URLs through the chosen source. Leave independent hosts alone. */
+export function rewriteGithubUrl(url: string, settings: DownloadSourceSettings): string | null {
+  if (!isGithubUrl(url)) return url;
   if (settings.mode === 'mirror') {
-    if (!settings.mirror) return url;
-    if (!isGithubUrl(url)) return url;
-    return `${settings.mirror}/${url}`;
+    return settings.mirror ? `${settings.mirror}/${url}` : null;
   }
   if (settings.mode === 'gitcode') {
-    return gitcodeUrl(url) ?? url;
+    return gitcodeUrl(url);
   }
   return url;
 }
 
 /**
- * Download addresses to try, in order. With a mirror configured and a GitHub
- * URL this is `[mirrored, original]`; otherwise just `[url]`. Non-GitHub URLs
- * are left alone.
+ * Only the selected route is eligible. An unmapped GitHub URL has no
+ * candidate in GitCode mode; it must not silently go to GitHub.
  */
 export function downloadUrls(url: string, settings: DownloadSourceSettings): string[] {
-  const mirrored = rewriteGithubUrl(url, settings);
-  return mirrored === url ? [url] : [mirrored, url];
+  const resolved = rewriteGithubUrl(url, settings);
+  return resolved === null ? [] : [resolved];
 }
 
 interface StoredFile {
@@ -250,24 +242,24 @@ export class DownloadSourceService {
     return this.state();
   }
 
-  /** Candidate download URLs for `url`, mirror first and GitHub as fallback. */
+  /** Download candidates for `url` on the selected source. */
   urls(url: string): string[] {
     return downloadUrls(url, this.settings);
   }
 
   /**
-   * Candidate URLs for an update-check request. GitCode mode tries the
-   * mirror's static release manifest first (the GitHub releases API has no
-   * GitCode equivalent), then the API request itself.
+   * GitCode serves the official update metadata as a static manifest rather
+   * than through the GitHub releases API. Custom API bases are routed normally.
    */
   checkUrls(apiUrl: string): string[] {
-    const urls = this.urls(apiUrl);
-    if (this.settings.mode === 'gitcode') return [GITCODE_UPDATE_MANIFEST_URL, ...urls];
-    return urls;
+    if (this.settings.mode === 'gitcode' && apiUrl === GITHUB_UPDATE_API_URL) {
+      return [GITCODE_UPDATE_MANIFEST_URL];
+    }
+    return this.urls(apiUrl);
   }
 
   /** The URL to display/use for `url` under the current choice. */
-  rewrite(url: string): string {
+  rewrite(url: string): string | null {
     return rewriteGithubUrl(url, this.settings);
   }
 }

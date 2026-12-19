@@ -15,6 +15,12 @@ import { useI18n, type MessageKey } from '@/i18n';
 import { formatBytes } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { hasUpdateApi, updateApi, updatePlatform } from '@/lib/update-client';
+import {
+  DOWNLOAD_SOURCE_LABELS,
+  DOWNLOAD_SOURCE_QUERY_KEY,
+  downloadSourceProjectLinks,
+} from '@/lib/download-source';
+import { downloadSourceApi } from '@/lib/network-client';
 import { bugReportUrl, featureRequestUrl } from '@/lib/feedback';
 import { Button } from '@/components/ui/button';
 import {
@@ -28,9 +34,6 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Segmented } from './segmented-control';
-
-const REPO_URL = 'https://github.com/PiWorkAgent/PiWork';
-const RELEASES_URL = `${REPO_URL}/releases`;
 
 const IDLE_DOWNLOAD: UpdateDownloadState = {
   phase: 'idle',
@@ -71,6 +74,7 @@ function LinkButton({ url, children }: { url: string; children: ReactNode }) {
     <button
       type="button"
       onClick={() => openLink(url)}
+      title={url}
       className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground hover:underline underline-offset-2"
     >
       {children}
@@ -128,12 +132,19 @@ export function AboutSettingsPage() {
       .catch(() => undefined);
   };
 
+  const sourceQuery = useQuery({
+    queryKey: DOWNLOAD_SOURCE_QUERY_KEY,
+    queryFn: downloadSourceApi.get,
+    enabled: hasUpdateApi(),
+  });
+  const source = sourceQuery.data?.settings;
+  const projectLinks = source && downloadSourceProjectLinks(source.mode);
   const checkQuery = useQuery({
-    queryKey: ['update-check'],
+    queryKey: ['update-check', source?.mode, source?.mode === 'mirror' ? source.mirror : null],
     queryFn: () => updateApi.check(),
     staleTime: 60_000,
     refetchOnWindowFocus: false,
-    enabled: hasUpdateApi(),
+    enabled: hasUpdateApi() && !!source,
   });
 
   useEffect(() => {
@@ -153,7 +164,12 @@ export function AboutSettingsPage() {
   }, []);
 
   const result = checkQuery.data;
-  const checking = checkQuery.isFetching;
+  const checking = (sourceQuery.isFetching && !source) || checkQuery.isFetching;
+  const checkError = result?.error ?? (source ? checkQuery.error : sourceQuery.error)?.message;
+  const releaseUrl =
+    source?.mode === 'gitcode'
+      ? projectLinks?.releasesUrl
+      : (result?.releaseUrl ?? projectLinks?.releasesUrl);
   const version = versionQuery.data;
 
   const startDownload = async (asset: UpdateAsset) => {
@@ -224,8 +240,12 @@ export function AboutSettingsPage() {
             {t('基于 Electron 和 React 的 AI 编程助手。')}
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-4">
-            <LinkButton url={REPO_URL}>{t('GitHub 仓库')}</LinkButton>
-            <LinkButton url={RELEASES_URL}>{t('发布说明')}</LinkButton>
+            {projectLinks && (
+              <>
+                <LinkButton url={projectLinks.repoUrl}>{t(projectLinks.repoLabel)}</LinkButton>
+                <LinkButton url={projectLinks.releasesUrl}>{t(projectLinks.releasesLabel)}</LinkButton>
+              </>
+            )}
             <LinkButton url={bugReportUrl({ version, platform })}>{t('报告问题')}</LinkButton>
             <LinkButton url={featureRequestUrl()}>{t('功能建议')}</LinkButton>
           </div>
@@ -256,11 +276,17 @@ export function AboutSettingsPage() {
           <div className="flex items-start justify-between gap-6">
             <div className="min-w-0">
               <div className="text-sm font-medium">{t('软件更新')}</div>
+              {source && (
+                <p className="mt-0.5 break-all text-xs leading-relaxed text-muted-foreground">
+                  {t('下载源：{source}', { source: t(DOWNLOAD_SOURCE_LABELS[source.mode]) })}
+                  {source.mode === 'mirror' && ` · ${source.mirror}`}
+                </p>
+              )}
               <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                 {checking && !result
                   ? t('正在检查更新…')
-                  : result?.error
-                    ? t('检查更新失败：{message}', { message: result.error })
+                  : checkError
+                    ? t('检查更新失败：{message}', { message: checkError })
                     : result?.hasUpdate
                       ? t('发现新版本 {version}。', { version: result.latestVersion ?? '' })
                       : t('已是最新版本。')}
@@ -271,7 +297,7 @@ export function AboutSettingsPage() {
                 variant="outline"
                 size="sm"
                 className="h-7 gap-1.5 text-[0.6875rem]"
-                onClick={() => void checkQuery.refetch()}
+                onClick={() => void (source ? checkQuery.refetch() : sourceQuery.refetch())}
                 disabled={checking}
               >
                 {checking ? (
@@ -284,10 +310,10 @@ export function AboutSettingsPage() {
             </div>
           </div>
 
-          {result?.error && (
+          {checkError && (
             <div className="mt-3 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-[0.6875rem] leading-relaxed text-destructive">
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span className="break-words">{result.error}</span>
+              <span className="break-words">{checkError}</span>
             </div>
           )}
 
@@ -442,9 +468,7 @@ export function AboutSettingsPage() {
               )}
 
               <div className="mt-3 flex items-center gap-4">
-                <LinkButton url={result.releaseUrl ?? RELEASES_URL}>
-                  {t('在 GitHub 上查看')}
-                </LinkButton>
+                {releaseUrl && <LinkButton url={releaseUrl}>{t('查看发布页面')}</LinkButton>}
                 {result.publishedAt && (
                   <span className="text-[0.6875rem] text-muted-foreground/70">
                     {t('发布于 {date}', {

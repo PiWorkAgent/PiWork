@@ -12,9 +12,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { dirname, join, resolve } from 'node:path';
+import { net } from 'electron';
 import { comparePluginVersions } from '@pi/types';
+import { downloadUrls } from '../src/main/network/download-source.ts';
 import {
   DEFAULT_REGISTRY_URL,
+  PluginMarketplace,
   isRetryableNetworkError,
   resolveEntryUrl,
   undeclaredPermissions,
@@ -40,6 +43,41 @@ test('catalog id/version cannot escape the staging directory', () => {
 
 test('the default registry is the latest release index of the plugins repo', () => {
   assert.match(DEFAULT_REGISTRY_URL, /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/latest\/download\/index\.json$/);
+});
+
+test('switching sources bypasses the cached catalog and a failure never retries on GitHub', async (t) => {
+  const assetUrl = 'https://github.com/PiWorkAgent/PiWork-Plugin-Files/releases/download/v1/files.zip';
+  const gitcodeIndex = 'https://gitcode.com/PiWorkAgent/PiWork-Registry/releases/download/channel/index.json';
+  const gitcodeAsset = 'https://gitcode.com/PiWorkAgent/PiWork-Plugin-Files/releases/download/v1/files.zip';
+  const entry = { id: 'com.pi.files', version: '1.0.0', url: assetUrl };
+  const attempted = [];
+  let gitcodeAvailable = false;
+  t.mock.method(net, 'fetch', async (url) => {
+    attempted.push(url);
+    if (url === DEFAULT_REGISTRY_URL || (gitcodeAvailable && url === gitcodeIndex)) {
+      return Response.json({ plugins: [entry] });
+    }
+    return new Response(null, { status: 503 });
+  });
+  const settings = { mode: 'github', mirror: '' };
+  const market = new PluginMarketplace({ loadState() {} }, {
+    resolveUrls: (url) => downloadUrls(url, settings),
+  });
+
+  await market.catalog();
+  await market.catalog(); // same source still uses the cache
+  assert.deepEqual(attempted, [DEFAULT_REGISTRY_URL]);
+
+  settings.mode = 'gitcode';
+  await assert.rejects(market.catalog(), /HTTP 503/);
+  assert.deepEqual(attempted, [DEFAULT_REGISTRY_URL, gitcodeIndex]);
+
+  gitcodeAvailable = true;
+  const [mirroredEntry] = await market.catalog();
+  assert.equal(market.activeRegistryUrl, gitcodeIndex);
+  assert.equal(mirroredEntry.url, assetUrl);
+  await assert.rejects(market.stageInstall(mirroredEntry), /HTTP 503/);
+  assert.deepEqual(attempted, [DEFAULT_REGISTRY_URL, gitcodeIndex, gitcodeIndex, gitcodeAsset]);
 });
 
 test('relative catalog entries resolve beside the index they came from', () => {

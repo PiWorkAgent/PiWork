@@ -217,9 +217,8 @@ if (!gotLock) {
     await proxyService.install();
     registerProxyIpc(proxyService);
 
-    // 设置 → 通用 → 下载源: optional mirror prefix for GitHub downloads (app
-    // installer, plugin market). Read per request, so changing it applies on
-    // the next download without a restart.
+    // 设置 → 通用 → 下载源: the app updater and plugin market read the saved
+    // source per request, so switching applies without a restart.
     const downloadSource = new DownloadSourceService(
       join(app.getPath('userData'), 'download-source.json'),
     );
@@ -234,6 +233,10 @@ if (!gotLock) {
         resolveUrls: (url) => downloadSource.urls(url),
         resolveCheckUrls: (url) => downloadSource.checkUrls(url),
       }),
+      sourceKey: () => {
+        const { mode, mirror } = downloadSource.get();
+        return mode === 'mirror' ? mirror : mode;
+      },
       prefs: new UpdatePrefsService(join(app.getPath('userData'), 'update-settings.json')),
       notify: (channel, payload) => windows.broadcast(channel, payload),
       openAbout: () => windows.sendToFocused('pi:update:open', null),

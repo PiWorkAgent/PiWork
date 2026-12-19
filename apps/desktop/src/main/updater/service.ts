@@ -1,7 +1,7 @@
 /**
  * 设置 → 关于 → 检查更新.
  *
- * The check reads the newest GitHub release and compares its tag with
+ * The check reads the selected source's latest release and compares its tag with
  * `app.getVersion()`. When it is newer, the release's installer for this
  * platform is downloaded to the user's Downloads folder and opened — the app
  * ships unsigned and has no updater feed, so installing stays a step the user
@@ -58,13 +58,12 @@ export interface UpdateServiceOptions {
   downloadsDir?: string;
   /**
    * Candidate URLs for a GitHub URL, in order. Defaults to the URL itself;
-   * main passes the download-source resolver so a mirror prefix can be tried
-   * first and GitHub kept as the fallback.
+   * main passes the download-source resolver so only the chosen source is used.
    */
   resolveUrls?: (url: string) => string[];
   /**
    * Candidate URLs for the update-check request. Defaults to `resolveUrls`;
-   * GitCode mode passes a static manifest URL first.
+   * GitCode mode uses a static manifest URL.
    */
   resolveCheckUrls?: (url: string) => string[];
 }
@@ -177,7 +176,7 @@ export class UpdateService {
   }
 
   /**
-   * Ask GitHub for the newest release. Never throws: every failure comes back
+   * Check the selected source for the newest release. Every failure comes back
    * as `error`, so the renderer has one shape to render.
    */
   async check(): Promise<UpdateCheckResult> {
@@ -203,7 +202,9 @@ export class UpdateService {
     let response: Response | null = null;
     let release: GitHubRelease | null = null;
     let failure: string | null = null;
-    for (const url of this.resolveCheckUrls(checkUrl)) {
+    const candidates = this.resolveCheckUrls(checkUrl);
+    if (!candidates.length) return { ...empty, error: '当前下载源不提供更新信息。' };
+    for (const url of candidates) {
       let candidate: Response;
       try {
         candidate = await fetch(url, {
@@ -219,7 +220,9 @@ export class UpdateService {
         continue;
       }
       if (!candidate.ok) {
-        failure = `GitHub 返回 ${candidate.status}${candidate.status === 403 ? '（可能是接口调用过于频繁，稍后再试）' : ''}`;
+        const githubApi = url === checkUrl && this.apiBase === DEFAULT_API_BASE;
+        const hint = githubApi && candidate.status === 403 ? '（可能是接口调用过于频繁，稍后再试）' : '';
+        failure = `${githubApi ? 'GitHub' : '更新源'}返回 ${candidate.status}${hint}`;
         continue;
       }
       let payload: unknown;
@@ -296,6 +299,8 @@ export class UpdateService {
     }
 
     const fileName = basename(asset.name || 'PiWork-update');
+    const candidates = this.resolveUrls(asset.url);
+    if (!candidates.length) return this.fail(fileName, '当前下载源不提供此安装包。', onState);
     const dir = this.downloadsDir();
     const finalPath = join(dir, fileName);
     // Unique per attempt: a replaced download must not delete the part file
@@ -323,10 +328,8 @@ export class UpdateService {
     try {
       await mkdir(dir, { recursive: true });
 
-      // Mirror first when configured; the original GitHub URL is the fallback
-      // for any failure — transport, HTTP status, or a bad sha256 from the
-      // mirror. Each attempt starts from a clean part file and counter.
-      for (const url of this.resolveUrls(asset.url)) {
+      // Each attempt starts from a clean part file and counter.
+      for (const url of candidates) {
         if (controller.signal.aborted) break;
         received = 0;
         lastEmit = 0;

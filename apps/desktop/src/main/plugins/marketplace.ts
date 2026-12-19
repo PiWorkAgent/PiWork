@@ -216,8 +216,7 @@ export function validateManifestForHost(manifest: PluginManifest, appVersion: st
 export interface MarketplaceOptions {
   /**
    * Candidate URLs for a download URL, in order. Main passes the
-   * download-source resolver: with a mirror configured a GitHub URL yields
-   * `[mirrored, original]`, so a failed mirror falls back to GitHub.
+   * download-source resolver, which only returns URLs for the active source.
    */
   resolveUrls?: (url: string) => string[];
 }
@@ -230,7 +229,7 @@ export interface MarketplaceOptions {
 export class PluginMarketplace {
   private readonly registry: PluginRegistry;
   private readonly resolveUrls: (url: string) => string[];
-  private indexCache: { at: number; url: string; index: MarketIndex } | null = null;
+  private indexCache: { at: number; key: string; url: string; index: MarketIndex } | null = null;
   private readonly cacheMs = 60_000;
 
   constructor(registry: PluginRegistry, options: MarketplaceOptions = {}) {
@@ -244,24 +243,26 @@ export class PluginMarketplace {
   }
 
   /**
-   * Where the last successful catalog fetch actually came from. Normally
-   * `registryUrl`; the bundled snapshot when the hosted index was unreachable.
+   * Where the last successful catalog fetch actually came from, including
+   * any mirror rewrite or bundled snapshot.
    */
   get activeRegistryUrl(): string {
     return this.indexCache?.url ?? this.registryUrl;
   }
 
   async catalog(force = false): Promise<MarketEntry[]> {
-    if (!force && this.indexCache && Date.now() - this.indexCache.at < this.cacheMs) {
-      return this.indexCache.index.plugins;
-    }
-    // Re-read state so registry URL changes apply without a restart.
+    // Include the effective URL so switching sources bypasses the old cache.
     this.registry.loadState();
     const primary = this.registryUrl;
-    let url = primary;
-    let index: MarketIndex;
+    const candidates = this.resolveUrls(primary);
+    const key = JSON.stringify([primary, candidates]);
+    if (!force && this.indexCache?.key === key && Date.now() - this.indexCache.at < this.cacheMs) {
+      return this.indexCache.index.plugins;
+    }
+
+    let result: { index: MarketIndex; url: string };
     try {
-      index = await this.fetchIndex(primary);
+      result = await this.fetchIndex(primary, candidates);
     } catch (err) {
       // A machine that cannot reach the hosted registry (offline, blocked,
       // behind an unusual network) still deserves a working plugin center if
@@ -271,8 +272,7 @@ export class PluginMarketplace {
       const fallback = this.registry.bundledRegistryUrl;
       if (!fallback || fallback === primary) throw err;
       try {
-        index = await this.fetchIndex(fallback);
-        url = fallback;
+        result = await this.fetchIndex(fallback);
         console.warn(`[plugins] registry ${primary} unreachable (${errorText(err)}); using bundled market`);
       } catch {
         // Report the hosted failure, not the fallback's: that is the one the
@@ -280,48 +280,56 @@ export class PluginMarketplace {
         throw err;
       }
     }
-    this.indexCache = { at: Date.now(), url, index };
-    return index.plugins;
+    this.indexCache = { at: Date.now(), key, ...result };
+    return result.index.plugins;
   }
 
   async getEntry(id: string): Promise<MarketEntry | undefined> {
     return (await this.catalog()).find((e) => e.id === id);
   }
 
-  private async fetchIndex(url: string): Promise<MarketIndex> {
-    const raw = await this.fetchBytes(url);
-    const index = JSON.parse(raw.toString('utf-8')) as MarketIndex;
+  private async fetchIndex(
+    url: string,
+    candidates?: string[],
+  ): Promise<{ index: MarketIndex; url: string }> {
+    const { bytes, url: fetchedUrl } = await this.fetchBytes(url, { candidates });
+    const index = JSON.parse(bytes.toString('utf-8')) as MarketIndex;
     if (!index || !Array.isArray(index.plugins)) {
       throw new Error('invalid registry index: missing plugins[]');
     }
-    // Resolve entry URLs once, against the index they came from, and hand the
-    // rest of the pipeline absolute URLs. Entries used to be resolved at
-    // download time against `registryUrl` — which would send a bundled
-    // snapshot's relative entries to the hosted host in the fallback case.
+    // Use the canonical index URL for relative entries, so their URLs can be
+    // routed through whichever source is selected at download time.
     return {
-      ...index,
-      plugins: index.plugins.map((entry) => ({
-        ...entry,
-        url: resolveEntryUrl(url, entry.url),
-        readme: resolveReadmeUrls(entry.readme, url),
-      })),
+      url: fetchedUrl,
+      index: {
+        ...index,
+        plugins: index.plugins.map((entry) => ({
+          ...entry,
+          url: resolveEntryUrl(url, entry.url),
+          readme: resolveReadmeUrls(entry.readme, url),
+        })),
+      },
     };
   }
 
   private async fetchBytes(
     url: string,
-    options: { signal?: AbortSignal; onProgress?: DownloadProgressListener } = {},
-  ): Promise<Buffer> {
+    options: {
+      candidates?: string[];
+      signal?: AbortSignal;
+      onProgress?: DownloadProgressListener;
+    } = {},
+  ): Promise<{ bytes: Buffer; url: string }> {
     if (!/^https?:\/\//i.test(url)) {
       // Local file path (dev/test registries)
       if (!existsSync(url)) throw new Error(`registry file not found: ${url}`);
-      return readFileSync(url);
+      return { bytes: readFileSync(url), url };
     }
-    const candidates = this.resolveUrls(url);
+    const candidates = options.candidates ?? this.resolveUrls(url);
     let lastError: unknown = null;
     for (const candidate of candidates) {
       try {
-        return await this.fetchFrom(candidate, options);
+        return { bytes: await this.fetchFrom(candidate, options), url: candidate };
       } catch (err) {
         // A user cancel is final; neither retrying nor falling back ignores it.
         if (options.signal?.aborted) throw err;
@@ -331,7 +339,7 @@ export class PluginMarketplace {
         }
       }
     }
-    throw lastError ?? new Error(`下载失败: ${url}`);
+    throw lastError ?? new Error(`当前下载源不提供此资源：${url}`);
   }
 
   /** One source with the existing dead-connection retry. */
@@ -468,7 +476,7 @@ export class PluginMarketplace {
     onPhase?.('downloading');
     // Entries come back from `catalog()` with absolute URLs — already resolved
     // against whichever index (hosted or bundled) actually served them.
-    const zipBytes = await this.fetchBytes(entry.url, {
+    const { bytes: zipBytes } = await this.fetchBytes(entry.url, {
       signal: options.signal,
       onProgress: options.onProgress,
     });

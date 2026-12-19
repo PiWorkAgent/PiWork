@@ -13,6 +13,7 @@ import { test } from 'node:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { downloadSourceProjectLinks } from '../../../packages/ui/src/lib/download-source.ts';
 import { UpdateManager } from '../src/main/updater/manager.ts';
 import { UpdatePrefsService } from '../src/main/updater/prefs.ts';
 
@@ -114,7 +115,7 @@ function fakePrefs(mode = 'auto') {
   };
 }
 
-function managerFor({ mode = 'auto', service, allowAutoDownload = true } = {}) {
+function managerFor({ mode = 'auto', service, sourceKey, allowAutoDownload = true } = {}) {
   const events = [];
   const shown = [];
   const svc = service ?? fakeService();
@@ -123,11 +124,29 @@ function managerFor({ mode = 'auto', service, allowAutoDownload = true } = {}) {
     prefs: fakePrefs(mode),
     notify: (channel, payload) => events.push({ channel, payload }),
     openAbout: () => shown.push(Date.now()),
+    sourceKey,
     startupDelayMs: 10,
     allowAutoDownload,
   });
   return { manager, events, shown, service: svc };
 }
+
+test('关于 matches the project links and labels to the download source', () => {
+  const github = downloadSourceProjectLinks('github');
+  assert.deepEqual(github, {
+    repoUrl: 'https://github.com/PiWorkAgent/PiWork',
+    releasesUrl: 'https://github.com/PiWorkAgent/PiWork/releases',
+    repoLabel: 'GitHub 仓库',
+    releasesLabel: 'GitHub 发布说明',
+  });
+  assert.deepEqual(downloadSourceProjectLinks('gitcode'), {
+    repoUrl: 'https://gitcode.com/PiWorkAgent/PiWork',
+    releasesUrl: 'https://gitcode.com/PiWorkAgent/PiWork/releases',
+    repoLabel: 'GitCode 仓库',
+    releasesLabel: 'GitCode 发布说明',
+  });
+  assert.deepEqual(downloadSourceProjectLinks('mirror'), github);
+});
 
 // ── 更新方式 persistence ──
 
@@ -236,6 +255,40 @@ test('switching to automatic mode downloads the release already found', async ()
 
   assert.deepEqual(service.calls.downloads, [ASSET.name]);
   assert.equal(manager.getPrefs().mode, 'auto');
+});
+
+test('a check after switching download sources does not share the old request', async () => {
+  const previous = Promise.withResolvers();
+  const current = Promise.withResolvers();
+  let source = 'github';
+  const service = fakeService();
+  service.check = () => source === 'github' ? previous.promise : current.promise;
+  const { manager, shown } = managerFor({ service, sourceKey: () => source });
+
+  const oldCheck = manager.startupCheck();
+  source = 'gitcode';
+  const newCheck = manager.check();
+  assert.notEqual(newCheck, oldCheck);
+  assert.equal(manager.check(), newCheck);
+
+  current.resolve(NO_UPDATE);
+  assert.equal(await newCheck, NO_UPDATE);
+  previous.resolve(UPDATE);
+  assert.equal(await oldCheck, UPDATE);
+  assert.deepEqual(shown, []);
+  assert.deepEqual(service.calls.downloads, []);
+});
+
+test('switching to automatic mode ignores a result from the previously selected source', async () => {
+  let source = 'github';
+  const { manager, service } = managerFor({ mode: 'manual', sourceKey: () => source });
+  await manager.check();
+  source = 'gitcode';
+  manager.setPrefs({ mode: 'auto' });
+  assert.deepEqual(service.calls.downloads, []);
+
+  await manager.check();
+  assert.deepEqual(service.calls.downloads, [ASSET.name]);
 });
 
 // ── download slot guards ──

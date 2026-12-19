@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { useUIStore } from '@/stores/ui-store';
 import { usePluginStore } from '@/stores/plugin-store';
 import { hasUsableEditorPlugin } from '@/lib/plugin-lifecycle';
+import { DOWNLOAD_SOURCE_LABELS, DOWNLOAD_SOURCE_QUERY_KEY } from '@/lib/download-source';
 import { downloadSourceApi, hasProxyApi, proxyApi } from '@/lib/network-client';
 import {
   useI18n,
@@ -46,11 +47,7 @@ const PROXY_OPTIONS: { value: ProxyMode; label: MessageKey }[] = [
   { value: 'manual', label: '手动配置' },
 ];
 
-const DOWNLOAD_SOURCE_OPTIONS: { value: DownloadSourceMode; label: MessageKey }[] = [
-  { value: 'github', label: 'GitHub 官方' },
-  { value: 'gitcode', label: 'GitCode 镜像' },
-  { value: 'mirror', label: '自定义镜像' },
-];
+const DOWNLOAD_SOURCE_MODES = ['github', 'gitcode', 'mirror'] as const;
 
 /**
  * 字号 steps. Values are multipliers on the root font size (see
@@ -344,11 +341,6 @@ function ProxyRow() {
   );
 }
 
-/**
- * GitHub 下载源: 应用安装包和插件市场都从 GitHub 下载，直连不畅时可以在
- * GitHub 地址前拼接一个镜像前缀。镜像只在下载时先用，失败会自动回落到
- * GitHub，文件仍按索引里的 sha256 校验。
- */
 function DownloadSourceRow() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
@@ -358,7 +350,7 @@ function DownloadSourceRow() {
   const [ipcError, setIpcError] = useState<string | null>(null);
 
   const { data } = useQuery({
-    queryKey: ['download-source'],
+    queryKey: DOWNLOAD_SOURCE_QUERY_KEY,
     queryFn: () => downloadSourceApi.get(),
     staleTime: 0,
   });
@@ -376,7 +368,15 @@ function DownloadSourceRow() {
     setIpcError(null);
     try {
       const next: DownloadSourceState = await downloadSourceApi.set(patch);
-      queryClient.setQueryData(['download-source'], next);
+      queryClient.setQueryData(DOWNLOAD_SOURCE_QUERY_KEY, next);
+      if (
+        next.error === null &&
+        (next.settings.mode !== saved?.mode ||
+          (next.settings.mode === 'mirror' && next.settings.mirror !== saved?.mirror))
+      ) {
+        usePluginStore.setState({ catalog: [], registryUrl: undefined });
+        void usePluginStore.getState().loadCatalog();
+      }
       return next.error === null;
     } catch (err) {
       setIpcError(err instanceof Error ? err.message : String(err));
@@ -391,9 +391,7 @@ function DownloadSourceRow() {
     setMode(next);
     // Mirror needs an address first; the field below appears and applies on save.
     if (next === 'mirror' && !saved?.mirror) return;
-    void apply({ mode: next }).then((ok) => {
-      if (ok) setMode(null);
-    });
+    void apply({ mode: next }).then(() => setMode(null));
   };
 
   const saveMirror = () => {
@@ -406,14 +404,14 @@ function DownloadSourceRow() {
 
   const hint =
     activeMode === 'gitcode'
-      ? t('从国内 GitCode 镜像下载安装包和插件；镜像不可用时会自动改从 GitHub 下载。')
+      ? t('从 GitCode 镜像下载安装包和官方插件；失败时不会切换下载源。')
       : activeMode === 'mirror'
-        ? t('下载安装包和插件时先走这个镜像；镜像不可用会自动改从 GitHub 下载。')
+        ? t('通过自定义镜像下载安装包和插件；失败时不会切换下载源。')
         : t('直接从 GitHub 下载安装包和插件。');
 
   return (
     <Row
-      label={t('GitHub 下载源')}
+      label={t('下载源')}
       hint={hint}
       footer={
         <>
@@ -443,21 +441,21 @@ function DownloadSourceRow() {
                 )}
               </div>
               <p className="mt-1.5 text-[0.6875rem] text-muted-foreground/70">
-                {t('在 GitHub 地址前拼接的前缀，例如 https://ghfast.top。')}
+                {t('填写 GitHub 镜像前缀，例如 https://ghfast.top。按回车或点别处保存后生效。')}
               </p>
             </div>
           )}
         </>
       }
     >
-      <Select value={activeMode} onValueChange={changeMode} disabled={busy}>
-        <SelectTrigger className="w-[220px]" aria-label={t('GitHub 下载源')}>
+      <Select value={activeMode} onValueChange={changeMode} disabled={busy || !saved}>
+        <SelectTrigger className="w-[220px]" aria-label={t('下载源')}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          {DOWNLOAD_SOURCE_OPTIONS.map((opt) => (
-            <SelectItem key={opt.value} value={opt.value}>
-              {t(opt.label)}
+          {DOWNLOAD_SOURCE_MODES.map((source) => (
+            <SelectItem key={source} value={source}>
+              {t(DOWNLOAD_SOURCE_LABELS[source])}
             </SelectItem>
           ))}
         </SelectContent>

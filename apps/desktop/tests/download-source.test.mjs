@@ -1,6 +1,6 @@
 /**
- * GitHub download source: normalising a mirror prefix, rewriting GitHub URLs,
- * and the candidate-url order (mirror first, GitHub as fallback).
+ * Download source: normalising mirror prefixes and routing GitHub URLs
+ * exclusively through the configured source.
  */
 
 import assert from 'node:assert/strict';
@@ -83,7 +83,7 @@ test('gitcodeUrl maps PiWorkAgent URLs to the GitCode mirror', () => {
   assert.equal(gitcodeUrl('https://api.github.com/repos/PiWorkAgent/PiWork/releases/latest'), null);
 });
 
-test('downloadUrls uses GitCode first and GitHub as fallback', () => {
+test('downloadUrls uses only GitCode for mirrored installer and plugin assets', () => {
   assert.deepEqual(
     downloadUrls(
       'https://github.com/PiWorkAgent/PiWork/releases/download/v0.4.14/PiWork-0.4.14-arm64.dmg',
@@ -91,12 +91,17 @@ test('downloadUrls uses GitCode first and GitHub as fallback', () => {
     ),
     [
       'https://gitcode.com/PiWorkAgent/PiWork/releases/download/v0.4.14/PiWork-0.4.14-arm64.dmg',
-      'https://github.com/PiWorkAgent/PiWork/releases/download/v0.4.14/PiWork-0.4.14-arm64.dmg',
     ],
   );
+  assert.deepEqual(
+    downloadUrls('https://github.com/PiWorkAgent/PiWork-Plugin-Files/releases/download/v1/files.zip', GITCODE),
+    ['https://gitcode.com/PiWorkAgent/PiWork-Plugin-Files/releases/download/v1/files.zip'],
+  );
+  assert.deepEqual(downloadUrls('https://github.com/someone/else/releases/download/v1/x.zip', GITCODE), []);
+  assert.deepEqual(downloadUrls('https://cdn.example.com/x.zip', GITCODE), ['https://cdn.example.com/x.zip']);
 });
 
-test('checkUrls prepends the GitCode update manifest in gitcode mode', () => {
+test('checkUrls uses only the chosen source and preserves non-GitHub overrides', () => {
   const dir = mkdtempSync(join(tmpdir(), 'piwork-download-source-'));
   const file = join(dir, 'download-source.json');
   try {
@@ -105,17 +110,18 @@ test('checkUrls prepends the GitCode update manifest in gitcode mode', () => {
     assert.deepEqual(service.checkUrls(api), [api]);
 
     service.update({ mode: 'mirror', mirror: 'https://ghfast.top' });
-    assert.deepEqual(service.checkUrls(api), [
-      `https://ghfast.top/${api}`,
-      api,
-    ]);
+    assert.deepEqual(service.checkUrls(api), [`https://ghfast.top/${api}`]);
 
     service.update({ mode: 'gitcode' });
-    assert.deepEqual(service.checkUrls(api), [GITCODE_UPDATE_MANIFEST_URL, api]);
+    assert.deepEqual(service.checkUrls(api), [GITCODE_UPDATE_MANIFEST_URL]);
+    const privateApi = 'https://releases.example.com/repos/owner/repo/releases/latest';
+    assert.deepEqual(service.checkUrls(privateApi), [privateApi]);
     assert.equal(
       GITCODE_UPDATE_MANIFEST_URL,
       'https://gitcode.com/PiWorkAgent/PiWork/releases/download/channel/latest.json',
     );
+    service.update({ mode: 'github' });
+    assert.deepEqual(service.checkUrls(api), [api]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -139,10 +145,9 @@ test('rewriteGithubUrl prefixes GitHub URLs and leaves others alone', () => {
   assert.equal(rewriteGithubUrl('https://cdn.example.com/a.zip', MIRROR), 'https://cdn.example.com/a.zip');
 });
 
-test('downloadUrls tries the mirror first and keeps GitHub as fallback', () => {
+test('downloadUrls uses the custom mirror without a GitHub fallback', () => {
   assert.deepEqual(downloadUrls('https://github.com/a/b/x.dmg', MIRROR), [
     'https://ghfast.top/https://github.com/a/b/x.dmg',
-    'https://github.com/a/b/x.dmg',
   ]);
   assert.deepEqual(downloadUrls('https://github.com/a/b/x.dmg', GITHUB), [
     'https://github.com/a/b/x.dmg',

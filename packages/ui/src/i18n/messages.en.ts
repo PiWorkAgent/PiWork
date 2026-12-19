@@ -121,19 +121,19 @@ export const EN_MESSAGES = {
   '填好后按回车或点别处保存；也可以写 socks5://主机:端口。':
     'Press Enter or click away to save. socks5://host:port works too.',
 
-  // ── GitHub download source (Settings → 通用) ──
-  'GitHub 下载源': 'GitHub download source',
+  // ── Download source (Settings → 通用) ──
+  下载源: 'Download source',
   'GitHub 官方': 'GitHub (official)',
   'GitCode 镜像': 'GitCode mirror (China)',
   自定义镜像: 'Custom mirror',
   '直接从 GitHub 下载安装包和插件。': 'Download installers and plugins straight from GitHub.',
-  '从国内 GitCode 镜像下载安装包和插件；镜像不可用时会自动改从 GitHub 下载。':
-    'Download installers and plugins from the GitCode mirror in China; falls back to GitHub if the mirror fails.',
-  '下载安装包和插件时先走这个镜像；镜像不可用会自动改从 GitHub 下载。':
-    'Installers and plugins go through this mirror first; if it is unreachable the app falls back to GitHub.',
+  '从 GitCode 镜像下载安装包和官方插件；失败时不会切换下载源。':
+    'Download installers and official plugins from GitCode. The app does not switch sources if a request fails.',
+  '通过自定义镜像下载安装包和插件；失败时不会切换下载源。':
+    'Download installers and plugins through your custom mirror. The app does not switch sources if a request fails.',
   镜像地址: 'Mirror address',
-  '在 GitHub 地址前拼接的前缀，例如 https://ghfast.top。':
-    'Prefix prepended to the GitHub URL, e.g. https://ghfast.top.',
+  '填写 GitHub 镜像前缀，例如 https://ghfast.top。按回车或点别处保存后生效。':
+    'Enter a GitHub mirror prefix, e.g. https://ghfast.top. Press Enter or click away to save and apply it.',
 
   // ── Model settings ──
   添加服务商: 'Add provider',
@@ -1033,10 +1033,13 @@ export const EN_MESSAGES = {
   '基于 Electron 和 React 的 AI 编程助手。':
     'An AI coding assistant built with Electron and React.',
   'GitHub 仓库': 'GitHub repository',
-  发布说明: 'Release notes',
+  'GitCode 仓库': 'GitCode repository',
+  'GitHub 发布说明': 'GitHub release notes',
+  'GitCode 发布说明': 'GitCode release notes',
   报告问题: 'Report a bug',
   功能建议: 'Suggest a feature',
   软件更新: 'Software update',
+  '下载源：{source}': 'Download source: {source}',
   更新方式: 'Update method',
   自动更新: 'Automatic',
   手动检查: 'Manual',
@@ -1069,7 +1072,7 @@ export const EN_MESSAGES = {
   在文件夹中显示: 'Show in folder',
   '正在下载 {name}…': 'Downloading {name}…',
   更新内容: "What's new",
-  '在 GitHub 上查看': 'View on GitHub',
+  查看发布页面: 'View release page',
   '发布于 {date}': 'Published {date}',
   '更新包会下载到本机的': 'The installer downloads to your ',
   下载文件夹: 'Downloads folder',

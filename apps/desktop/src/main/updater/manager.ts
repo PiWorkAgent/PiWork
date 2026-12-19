@@ -1,8 +1,8 @@
 /**
  * Launch-time update behaviour, on top of the UpdateService.
  *
- * The service knows how to ask GitHub, download and verify; this class owns
- * WHEN that happens and who hears about it:
+ * The service checks for releases, downloads and verifies them. This class
+ * owns when that happens and who hears about it:
  *
  * - one launch check (skipped in 手动检查 mode), a few seconds after startup;
  * - a found release opens 设置 → 关于, the only place updates live; in 自动更新
@@ -48,6 +48,8 @@ export interface UpdateManagerOptions {
   notify: (channel: string, payload: unknown) => void;
   /** Bring 设置 → 关于 up for the user; the release is shown there. */
   openAbout: () => void;
+  /** Identity of the active download source, including a custom mirror prefix. */
+  sourceKey?: () => string;
   /** Startup check delay; long enough that the shell has painted and settled. */
   startupDelayMs?: number;
   /**
@@ -66,13 +68,14 @@ export class UpdateManager {
   private readonly prefs: PrefsLike;
   private readonly notify: (channel: string, payload: unknown) => void;
   private readonly openAbout: () => void;
+  private readonly sourceKey: () => string;
   private readonly startupDelayMs: number;
   private readonly allowAutoDownload: boolean;
 
   /** Result of the last check this run; switching mode may act on it. */
-  private lastCheck: UpdateCheckResult | null = null;
-  /** The check in flight — two windows asking at once share one request. */
-  private checking: Promise<UpdateCheckResult> | null = null;
+  private lastCheck: { source: string; result: UpdateCheckResult } | null = null;
+  /** Windows asking about the same source share one in-flight request. */
+  private checking: { source: string; task: Promise<UpdateCheckResult> } | null = null;
   /**
    * A launch check found a release before a renderer was listening. The push
    * event can be lost on a slow boot; the renderer consumes this flag on
@@ -85,6 +88,7 @@ export class UpdateManager {
     this.prefs = options.prefs;
     this.notify = options.notify;
     this.openAbout = options.openAbout;
+    this.sourceKey = options.sourceKey ?? (() => '');
     this.startupDelayMs = options.startupDelayMs ?? DEFAULT_STARTUP_DELAY_MS;
     this.allowAutoDownload = options.allowAutoDownload ?? true;
   }
@@ -99,41 +103,52 @@ export class UpdateManager {
    */
   setPrefs(raw: unknown): UpdatePrefs {
     const next = this.prefs.set(raw);
-    if (next.mode === 'auto' && this.lastCheck?.hasUpdate && this.lastCheck.asset) {
-      this.startAutoDownload(this.lastCheck.asset);
+    const last = this.lastCheck;
+    if (
+      next.mode === 'auto' &&
+      last?.source === this.sourceKey() &&
+      last.result.hasUpdate &&
+      last.result.asset
+    ) {
+      this.startAutoDownload(last.result.asset);
     }
     return next;
   }
 
   /**
-   * Ask GitHub now (关于's 检查更新 button). A found update is handled in 关于,
-   * which is already showing, so it does not ask any window to open it.
+   * Check the selected source now (关于's 检查更新 button). The page is already
+   * showing, so a found update does not ask any window to open it.
    */
   check(): Promise<UpdateCheckResult> {
     return this.shareCheck(false);
   }
 
   private shareCheck(openWhenFound: boolean): Promise<UpdateCheckResult> {
-    if (this.checking) return this.checking;
-    this.checking = this.runCheck(openWhenFound).finally(() => {
-      this.checking = null;
-    });
-    return this.checking;
-  }
-
-  private async runCheck(openWhenFound: boolean): Promise<UpdateCheckResult> {
-    const result = await this.service.check();
-    this.lastCheck = result;
-    if (result.hasUpdate) {
-      if (openWhenFound) {
-        this.openRequested = true;
-        this.openAbout();
-      }
-      if (result.asset && this.prefs.get().mode === 'auto') {
-        this.startAutoDownload(result.asset);
-      }
-    }
-    return result;
+    const source = this.sourceKey();
+    if (this.checking?.source === source) return this.checking.task;
+    const task = this.service
+      .check()
+      .then((result) => {
+        // An older request can finish after the source has changed. Its
+        // caller can still receive the result, but it no longer drives updates.
+        if (this.checking?.task !== task || this.sourceKey() !== source) return result;
+        this.lastCheck = { source, result };
+        if (result.hasUpdate) {
+          if (openWhenFound) {
+            this.openRequested = true;
+            this.openAbout();
+          }
+          if (result.asset && this.prefs.get().mode === 'auto') {
+            this.startAutoDownload(result.asset);
+          }
+        }
+        return result;
+      })
+      .finally(() => {
+        if (this.checking?.task === task) this.checking = null;
+      });
+    this.checking = { source, task };
+    return task;
   }
 
   /** 手动检查 mode opts out of the launch check entirely. */

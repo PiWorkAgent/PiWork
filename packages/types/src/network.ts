@@ -45,11 +45,9 @@ export interface ProxyState {
  * `github` goes straight to github.com. `gitcode` uses the built-in mapping
  * to the project's GitCode mirror (code, releases, registry index and update
  * manifest are synced there); `mirror` prepends `mirror` to the original
- * GitHub URL — the convention of the gh-proxy-style relays. Both mirrored
- * modes fall back to the original GitHub URL when the mirror fails. A mirror
- * is only a different address: a downloaded file is still verified against
- * the sha256 that came from the index, so picking a mirror cannot change what
- * is installed.
+ * GitHub URL — the convention of the gh-proxy-style relays. The selected
+ * source is used without falling back to GitHub. Download integrity checks
+ * still apply.
  */
 export type DownloadSourceMode = 'github' | 'gitcode' | 'mirror';
 
@@ -57,8 +55,8 @@ export interface DownloadSourceSettings {
   mode: DownloadSourceMode;
   /**
    * Prefix such as `https://ghfast.top`, prepended as `<mirror>/<github url>`.
-   * Kept while `github` is selected so switching back does not lose it; only
-   * used when mode is `mirror`.
+   * Kept while another source is selected so switching back does not lose
+   * it; only used when mode is `mirror`.
    */
   mirror: string;
 }

@@ -20,6 +20,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DownloadSourceService } from '../src/main/network/download-source.ts';
 import {
   compareVersions,
   normalizeVersion,
@@ -205,59 +206,46 @@ test('check treats the current version as up to date', async () => {
   assert.equal(result.error, null);
 });
 
-test('download falls back to the next source when a mirror fails', async () => {
+test('update checks and downloads never fall back to GitHub when a mirror fails', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'piwork-update-'));
-  const sha256 = createHash('sha256').update(payload).digest('hex');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = new DownloadSourceService(join(dir, 'source.json'));
   const attempted = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    attempted.push(url);
+    return new Response(null, { status: 503 });
+  });
 
-  const result = await serviceFor({
+  const service = serviceFor({
+    apiBase: 'https://api.github.com',
+    repo: 'PiWorkAgent/PiWork',
     downloadsDir: dir,
-    resolveUrls: (url) => {
-      attempted.push(url);
-      return [`${base}/mirror-broken?to=${encodeURIComponent(url)}`, url];
-    },
-  }).download(
-    {
-      name: 'PiWork-test.dmg',
-      url: `${base}/download/installer.dmg`,
-      size: payload.length,
-      sha256,
-    },
-    () => undefined,
-  );
+    resolveUrls: (url) => source.urls(url),
+    resolveCheckUrls: (url) => source.checkUrls(url),
+  });
+  const assetUrl = 'https://github.com/PiWorkAgent/PiWork/releases/download/v0.3.0/PiWork-test.dmg';
+  const asset = { name: 'PiWork-test.dmg', url: assetUrl, size: payload.length, sha256: null };
 
-  assert.equal(result.ok, true);
-  assert.equal(attempted.length, 1);
-  assert.equal(readFileSync(join(dir, 'PiWork-test.dmg')).length, payload.length);
-  rmSync(dir, { recursive: true, force: true });
+  source.update({ mode: 'gitcode' });
+  assert.match((await service.check()).error, /503/);
+  assert.match((await service.download(asset, () => undefined)).error, /503/);
+  assert.deepEqual(attempted, [
+    'https://gitcode.com/PiWorkAgent/PiWork/releases/download/channel/latest.json',
+    'https://gitcode.com/PiWorkAgent/PiWork/releases/download/v0.3.0/PiWork-test.dmg',
+  ]);
+
+  attempted.length = 0;
+  source.update({ mode: 'mirror', mirror: 'https://mirror.example.com' });
+  assert.match((await service.check()).error, /503/);
+  assert.match((await service.download(asset, () => undefined)).error, /503/);
+  assert.deepEqual(attempted, [
+    'https://mirror.example.com/https://api.github.com/repos/PiWorkAgent/PiWork/releases/latest',
+    `https://mirror.example.com/${assetUrl}`,
+  ]);
+  assert.deepEqual(readdirSync(dir), ['source.json']);
 });
 
-test('check falls back to the next source when a mirror answers 404', async () => {
-  releaseStatus = 200;
-  release = {
-    tag_name: 'v0.3.0',
-    name: 'v0.3.0',
-    html_url: 'https://example.test/release',
-    body: '',
-    published_at: '2026-01-02T03:04:05Z',
-    assets: RELEASE_ASSETS,
-  };
-  const tried = [];
-  const result = await serviceFor({
-    resolveUrls: (url) => {
-      tried.push(url);
-      return [`${base}/mirror-broken?to=${encodeURIComponent(url)}`, url];
-    },
-  }).check();
-
-  assert.equal(result.error, null);
-  assert.equal(result.hasUpdate, true);
-  assert.equal(tried.length, 1);
-  assert.equal(tried[0], `${base}/repos/owner/repo/releases/latest`);
-});
-
-test('check reads the static GitCode manifest before the GitHub API', async () => {
-  releaseStatus = 404; // the API candidate would fail if it were tried first
+test('check reads the static GitCode manifest', async () => {
   const sha = createHash('sha256').update(payload).digest('hex');
   let apiHits = 0;
   const manifestServer = createServer((req, res) => {
@@ -291,7 +279,7 @@ test('check reads the static GitCode manifest before the GitHub API', async () =
   const manifestBase = `http://127.0.0.1:${manifestServer.address().port}`;
   try {
     const result = await serviceFor({
-      resolveCheckUrls: (url) => [`${manifestBase}/latest.json`, url],
+      resolveCheckUrls: () => [`${manifestBase}/latest.json`],
     }).check();
     assert.equal(result.error, null);
     assert.equal(result.hasUpdate, true);
