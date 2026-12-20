@@ -60,8 +60,8 @@
   },
   "devDependencies": {
     "playwright-core": "1.66.0",
-    "prettier": "^3.10.1",
-    "turbo": "^2.11.13",
+    "prettier": "^3.10.3",
+    "turbo": "^2.11.16",
     "typescript": "^5.9.3"
   }
 }
