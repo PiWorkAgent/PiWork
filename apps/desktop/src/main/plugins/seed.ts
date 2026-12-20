@@ -6,11 +6,11 @@ import { isSafePluginId, isSafePluginVersion, type PluginRegistry } from './regi
 /**
  * First-party plugin seeding (Phase 5).
  *
- * The installer carries a built copy of the first-party editor plugin under
- * `<resources>/editor-plugin`. On launch it is copied into the USER plugins
- * root — a real install, not a lower-priority `builtin` root — so the user
- * can disable, update, roll back and uninstall it exactly like any market
- * plugin. Two rules keep that honest:
+ * The installer carries built copies of the first-party plugins (the code
+ * editor and the 改动 panel) under `<resources>/plugin-seed/<id>`. On launch
+ * each is copied into the USER plugins root — a real install, not a
+ * lower-priority `builtin` root — so the user can disable, update, roll back
+ * and uninstall it exactly like any market plugin. Two rules keep that honest:
  *
  * - Never overwrite: an existing directory is the user's copy, at whatever
  *   version their updates/rollbacks left it.
@@ -29,8 +29,8 @@ export function bundledSeedRoot(): string | null {
   const override = process.env.PI_PLUGIN_SEED_DIR;
   if (override && existsSync(override)) return override;
   try {
-    const bundled = join(process.resourcesPath, 'editor-plugin');
-    return existsSync(join(bundled, 'manifest.json')) ? bundled : null;
+    const bundled = join(process.resourcesPath, 'plugin-seed');
+    return seedCandidates(bundled).length > 0 ? bundled : null;
   } catch {
     // `resourcesPath` is undefined in some test hosts.
     return null;
@@ -49,8 +49,8 @@ function readSeedManifest(dir: string): PluginManifest | null {
 
 /**
  * Plugin directories inside a seed root: the root itself when it holds a
- * manifest (the current single-plugin layout), otherwise every child that
- * does. Dot-directories and `node_modules` are never plugins.
+ * manifest (a single-plugin `PI_PLUGIN_SEED_DIR`), otherwise every child that
+ * does — the packaged layout. Dot-directories and `node_modules` are never plugins.
  */
 export function seedCandidates(seedRoot: string): string[] {
   if (existsSync(join(seedRoot, 'manifest.json'))) return [seedRoot];

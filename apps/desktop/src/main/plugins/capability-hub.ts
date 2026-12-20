@@ -18,9 +18,17 @@ import {
   statWorkspaceFile,
   writeWorkspaceFile,
 } from '@main/files/workspace-io';
+import { assertInsideWorkspace } from '@main/files/path-utils';
 import { collectAgentChanges } from '@main/checkpoints/agent-changes';
-import { listSessionCheckpoints, revertSessionCheckpoint } from '@main/checkpoints';
-import type { GitDiffResult } from '@main/ipc/git';
+import {
+  keepSessionFile,
+  keepSessionFileCurrent,
+  listSessionCheckpoints,
+  listSessionPendingChanges,
+  revertSessionCheckpoint,
+  undoSessionFile,
+} from '@main/checkpoints';
+import type { GitDiffResult, HostGit } from '@main/ipc/git';
 
 /**
  * One window's browser engine: the manager that owns the tab views plus the
@@ -110,6 +118,8 @@ export interface CapabilityDeps {
   sessionMessages?: (sessionId: string) => Promise<Message[]>;
   /** Working-tree diff for `changes.git` (protocol 13). */
   workspaceDiff?: (workspaceId: string) => Promise<GitDiffResult>;
+  /** Git status / commit / push for `git.*` (protocol 15). */
+  git?: HostGit;
   /** Logical panel-tab ledger (protocol 14). */
   panelTabs?: {
     setTabState(pluginId: string, params: Record<string, unknown>): { ok: boolean; revision?: number };
@@ -309,6 +319,7 @@ export class CapabilityHub {
   ) => Promise<{ entryId: string; revision: number }>;
   private readonly sendToSession?: (sessionId: string, channel: string, payload: unknown) => void;
   private readonly sessionMessages?: (sessionId: string) => Promise<Message[]>;
+  private readonly git?: HostGit;
   private readonly workspaceDiff?: (workspaceId: string) => Promise<GitDiffResult>;
   private readonly panelTabs?: CapabilityDeps['panelTabs'];
   private readonly capabilities = new Map<string, CapabilitySpec>();
@@ -342,6 +353,7 @@ export class CapabilityHub {
     this.sendToSession = deps.sendToSession;
     this.sessionMessages = deps.sessionMessages;
     this.workspaceDiff = deps.workspaceDiff;
+    this.git = deps.git;
     this.panelTabs = deps.panelTabs;
 
     this.registerCapabilities();
@@ -1022,6 +1034,32 @@ export class CapabilityHub {
       },
     });
 
+    // ── workspace.file.open (protocol 15) — hand a file to the host's open
+    // routing. Unpermissioned: the plugin learns nothing about the file, the
+    // user sees it in whichever editor/viewer claims it. Still confined to the
+    // workspace so a plugin cannot pop arbitrary paths in front of the user. ──
+    this.capabilities.set('workspace.file.open', {
+      handler: async ({ pluginId, params }) => {
+        const root = await this.workspaceRootFor(params.workspaceId);
+        const path = assertInsideWorkspace(root, String(params.path ?? ''));
+        const line =
+          typeof params.line === 'number' && params.line > 0 ? Math.floor(params.line) : undefined;
+        this.emitEvent({ type: 'file-open', pluginId, path, ...(line ? { line } : {}) });
+        return { ok: true, path };
+      },
+    });
+
+    // ── changes.show (protocol 15) — open the 改动 panel, whichever plugin
+    // contributes it. Navigation only, so no permission; the renderer explains
+    // itself when no plugin provides the panel. ──
+    this.capabilities.set('changes.show', {
+      handler: ({ pluginId, params }) => {
+        const file = typeof params.file === 'string' && params.file ? params.file : undefined;
+        this.emitEvent({ type: 'changes-open', pluginId, ...(file ? { file } : {}) });
+        return { ok: true };
+      },
+    });
+
     // ── changes.* (permission: workspace.changes, protocol 13) — the review
     // surface. The agent-edit history and its revertability live in main; a
     // plugin that contributes a 改动 panel renders them but never sees the
@@ -1063,6 +1101,57 @@ export class CapabilityHub {
         return { ...result, root };
       },
     });
+    // ── Git (protocol 15). Status is read-only like the diffs; committing and
+    // pushing write to the repository and the remote, so they need their own
+    // permission. The host never force-pushes. ──
+    const gitWorkspace = (method: string, params: Record<string, unknown>): string => {
+      const workspaceId = String(params.workspaceId ?? '');
+      if (!workspaceId) throw new Error(`${method}: missing workspaceId`);
+      if (!this.git) throw new Error(`${method}: git is not available`);
+      return workspaceId;
+    };
+    this.capabilities.set('git.status', {
+      permission: 'workspace.changes',
+      handler: ({ params }) => this.git!.status(gitWorkspace('git.status', params)),
+    });
+    this.capabilities.set('git.commit', {
+      permission: 'workspace.git',
+      handler: ({ params }) => {
+        const workspaceId = gitWorkspace('git.commit', params);
+        if (typeof params.message !== 'string') throw new Error('git.commit: message must be a string');
+        return this.git!.commit(workspaceId, params.message);
+      },
+    });
+    this.capabilities.set('git.push', {
+      permission: 'workspace.git',
+      handler: ({ params }) => this.git!.push(gitWorkspace('git.push', params)),
+    });
+    this.capabilities.set('git.pull', {
+      permission: 'workspace.git',
+      handler: ({ params }) => this.git!.pull(gitWorkspace('git.pull', params)),
+    });
+    this.capabilities.set('git.log', {
+      permission: 'workspace.changes',
+      handler: ({ params }) =>
+        this.git!.log(
+          gitWorkspace('git.log', params),
+          typeof params.limit === 'number' ? params.limit : undefined,
+        ),
+    });
+    this.capabilities.set('git.branches', {
+      permission: 'workspace.changes',
+      handler: ({ params }) => this.git!.branches(gitWorkspace('git.branches', params)),
+    });
+    this.capabilities.set('git.switch', {
+      permission: 'workspace.git',
+      handler: ({ params }) => {
+        const workspaceId = gitWorkspace('git.switch', params);
+        const branch = typeof params.branch === 'string' ? params.branch : undefined;
+        const remote = typeof params.remote === 'string' ? params.remote : undefined;
+        if (!branch && !remote) throw new Error('git.switch: missing branch');
+        return this.git!.switchBranch(workspaceId, { branch, remote, create: params.create === true });
+      },
+    });
     this.capabilities.set('changes.revert', {
       permission: 'workspace.changes',
       handler: ({ params }) => {
@@ -1070,6 +1159,49 @@ export class CapabilityHub {
         const callId = String(params.callId ?? '');
         if (!sessionId || !callId) throw new Error('changes.revert: missing sessionId/callId');
         return revertSessionCheckpoint(sessionId, callId, params.force === true);
+      },
+    });
+
+    // ── Review state (permission: workspace.changes, protocol 15) — the
+    // keep/undo model: a file is pending while it differs from its baseline
+    // (pre-agent content, or what the user last kept). ──
+    this.capabilities.set('changes.pending', {
+      permission: 'workspace.changes',
+      handler: ({ params }) => {
+        const sessionId = String(params.sessionId ?? '');
+        if (!sessionId) throw new Error('changes.pending: missing sessionId');
+        return { files: listSessionPendingChanges(sessionId) };
+      },
+    });
+    this.capabilities.set('changes.keepFile', {
+      permission: 'workspace.changes',
+      handler: ({ params }) => {
+        const sessionId = String(params.sessionId ?? '');
+        const path = String(params.path ?? '');
+        if (!sessionId || !path) throw new Error('changes.keepFile: missing sessionId/path');
+        return keepSessionFileCurrent(sessionId, path);
+      },
+    });
+    this.capabilities.set('changes.setBaseline', {
+      permission: 'workspace.changes',
+      handler: ({ params }) => {
+        const sessionId = String(params.sessionId ?? '');
+        const path = String(params.path ?? '');
+        if (!sessionId || !path) throw new Error('changes.setBaseline: missing sessionId/path');
+        if (typeof params.content !== 'string' && params.content !== null) {
+          throw new Error('changes.setBaseline: content must be a string or null');
+        }
+        const content = params.content as string | null;
+        return keepSessionFile(sessionId, path, content);
+      },
+    });
+    this.capabilities.set('changes.undoFile', {
+      permission: 'workspace.changes',
+      handler: ({ params }) => {
+        const sessionId = String(params.sessionId ?? '');
+        const path = String(params.path ?? '');
+        if (!sessionId || !path) throw new Error('changes.undoFile: missing sessionId/path');
+        return undoSessionFile(sessionId, path);
       },
     });
 

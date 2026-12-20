@@ -46,7 +46,8 @@ MinGit*
 # offline/enterprise build or a local test market, never committed.
 market-dist/
 
-# First-party editor plugin staged for the installer (scripts/build-editor-seed.mjs,
-# ~45 MB incl. bundled language servers). Rebuilt by every pack script and
-# loadable in dev via PI_PLUGIN_SEED_DIR.
+# First-party plugins staged for the installer (scripts/build-plugin-seed.mjs,
+# ~45 MB incl. the editor's bundled language servers). Rebuilt by every pack
+# script and loadable in dev via PI_PLUGIN_SEED_DIR.
+apps/desktop/build/plugin-seed/
 apps/desktop/build/editor-plugin-seed/

@@ -414,8 +414,8 @@ export const EN_MESSAGES = {
     'No editor plugin is available; files open in the system app.',
   '没有可用的编辑器插件，已用系统应用打开文件。可以在 设置 → 通用 里恢复。':
     'No editor plugin is available — the file was opened in the system app. You can restore it in Settings → General.',
-  '「改动」面板由「代码编辑器」插件提供；插件未安装或已停用时不可用。':
-    'The Changes panel comes from the Code Editor plugin and is unavailable while that plugin is not installed or is disabled.',
+  '「变更」面板由「变更」插件提供；插件未安装或已停用时不可用。':
+    'The Changes panel comes from the Changes plugin and is unavailable while that plugin is not installed or is disabled.',
   已启用: 'Enabled',
   不可用: 'Unavailable',
   '恢复默认编辑器插件': 'Restore the default editor plugin',
@@ -557,7 +557,7 @@ export const EN_MESSAGES = {
   '还有 {count} 行，展开查看': '{count} more lines — expand to view',
   改动: 'Changes',
   展开: 'Expand',
-  在改动面板中查看: 'Open in Changes',
+  在编辑器中审阅: 'Review in editor',
   本次改动: 'This session',
   'Git 工作区': 'Git working tree',
   本次会话还没有文件改动: 'No file changes in this session yet',

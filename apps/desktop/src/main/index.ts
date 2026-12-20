@@ -1,7 +1,7 @@
 import { app, shell } from 'electron';
 import { APP_NAME } from '@main/branding';
 import { installCrashReporting } from '@main/crash-reporting';
-import { hostSessionMessages, hostWorkspaceDiff, registerIpcHandlers } from '@main/ipc/index';
+import { hostGit, hostSessionMessages, hostWorkspaceDiff, registerIpcHandlers } from '@main/ipc/index';
 import { registerNativeIpcHandlers } from '@main/ipc/native';
 import { registerWindowIpcHandlers } from '@main/ipc/windows';
 import { SettingsManager, ModelRegistry, ModelRuntime, getAgentDir } from '@earendil-works/pi-coding-agent';
@@ -23,7 +23,7 @@ import { registerLiveSlotIpcHandlers } from '@main/plugins/slots';
 import { createHostAgentTools, type AgentCustomTool } from '@main/agent-tools';
 import { uiAutomation } from '@main/ui-automation';
 import { PermissionService, installPermissionGate, registerPermissionIpc } from '@main/permissions';
-import { installCheckpointHook } from '@main/checkpoints';
+import { installCheckpointHook, onReviewChanged } from '@main/checkpoints';
 import { publishFileChanged, setFileChangePluginSink } from '@main/files/changed';
 import { readPermissionMode, writePermissionMode } from '@main/permissions/mode-store';
 import { AskService, registerAskIpc } from '@main/asks';
@@ -476,6 +476,7 @@ if (!gotLock) {
       // only legal once a panel asks — which is always after startup.
       sessionMessages: hostSessionMessages,
       workspaceDiff: hostWorkspaceDiff,
+      git: hostGit,
       // chat.send: relay a plugin's message to the renderer, which owns the
       // composer. A payload naming a workspace goes to the window showing that
       // workspace — a scheduled reminder must not inject into whichever window
@@ -513,9 +514,13 @@ if (!gotLock) {
         sendToFocused: (channel, payload) => windows.sendToFocused(channel, payload),
       },
     });
-    // One file-change signal for the renderer and editor plugins alike.
+    // One file-change signal for the renderer, editor plugins and the 改动
+    // panel (which follows agent edits and reverts without file access).
     setFileChangePluginSink((event) =>
-      pluginSystem.pushHostEvent('file.changed', 'workspace.files', event),
+      pluginSystem.pushHostEvent('file.changed', ['workspace.files', 'workspace.changes'], event),
+    );
+    onReviewChanged((sessionId) =>
+      pluginSystem.pushHostEvent('changes.reviewChanged', 'workspace.changes', { sessionId }),
     );
     pluginPlaybackHook = (key, playing) =>
       pluginSystem.pushHostEvent('voice.playback', 'voice', { key, playing });

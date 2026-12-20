@@ -116,7 +116,7 @@ export function GeneralSettingsPage() {
   const restoreEditorPlugin = async (): Promise<void> => {
     setRestoringPlugin(true);
     setRestoreError(null);
-    const result = await restoreDefaultPlugin();
+    const result = await restoreDefaultPlugin('com.pi.editor');
     setRestoringPlugin(false);
     if (!result.ok) setRestoreError(result.error ?? t('恢复默认插件失败'));
   };

@@ -320,6 +320,32 @@ export type PluginPermission = string;
  *
  * History:
  *
+ * 15 — added `workspace.file.open` (hand a workspace file to the host's
+ *     normal open routing — the claiming editor or viewer — instead of a
+ *     panel of the caller's own) and `changes.show` (open whichever plugin
+ *     contributes the 改动 panel). Together they let the editor and the
+ *     review surface ship as separate plugins that still link to each other.
+ *     The `file.changed` host event now also reaches `workspace.changes`
+ *     holders, so a review panel refreshes on agent edits without file access.
+ *     Also added the keep/undo review model: `changes.pending` (files the
+ *     agent changed that still differ from their baseline — the pre-agent
+ *     content, or what the user last kept — with both texts),
+ *     `changes.keepFile` (accept the file as it is on disk now),
+ *     `changes.setBaseline` (keep a partial merge of a file),
+ *     `changes.undoFile` (write the baseline back) and the
+ *     `changes.reviewChanged` host event for a keep that writes no file.
+ *     `changes.git` now lists untracked files as new files.
+ *     `git.status` (branch, upstream, ahead/behind,
+ *     changed count), `git.branches` (local and remote branches) and
+ *     `git.log` (recent commit subjects, at most 30) under
+ *     `workspace.changes`; `git.commit` (stage everything and commit),
+ *     `git.push` (push, publishing a new branch; never forced), `git.pull`
+ *     (fast-forward only: a diverged branch or uncommitted work in the way is
+ *     refused, never merged or rebased) and
+ *     `git.switch` (switch or create a branch; refuses to overwrite
+ *     uncommitted work) under the new permission `workspace.git`.
+ *     Permission `workspace.changes`. Purely additive; floor stays 3.
+ *
  * 13 — added the `changes.*` capabilities: `changes.agent` (the current
  *     conversation's edit/write history, grouped per file), `changes.checkpoints`
  *     (which of those calls can still be reverted), `changes.git` (the
@@ -398,7 +424,7 @@ export type PluginPermission = string;
  *     A manifest still declaring `selectionActions` is now rejected rather than
  *     silently ignored — see the `apiVersion` note on PluginManifest.
  */
-export const PLUGIN_PROTOCOL_VERSION = 14;
+export const PLUGIN_PROTOCOL_VERSION = 15;
 
 /**
  * The OLDEST protocol version this build still loads — the lower bound of the

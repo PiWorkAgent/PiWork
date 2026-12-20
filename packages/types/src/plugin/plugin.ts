@@ -174,6 +174,12 @@ export type PluginEvent =
       identity?: string;
       instanceId?: string;
     }
+  /** A plugin asked the host to open a workspace file (`workspace.file.open`).
+   *  The renderer routes it like a file-tree click. */
+  | { type: 'file-open'; pluginId: string; path: string; line?: number }
+  /** A plugin asked for the 改动 panel (`changes.show`), optionally with a
+   *  file preselected. */
+  | { type: 'changes-open'; pluginId: string; file?: string }
   /** A plugin asked to close one of its own panels (e.g. unsplit a pane). */
   | { type: 'panel-close'; pluginId: string; panelId?: string; tabId?: string }
   /** The backend changed a tab's params/title/identity (a file opened inside

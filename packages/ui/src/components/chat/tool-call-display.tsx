@@ -1,5 +1,6 @@
 import { Loader2, MessageCircleQuestion, ShieldAlert } from 'lucide-react';
 import { useCallback, useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { cn } from '@/lib/utils';
 import { formatDuration } from '@/lib/format';
 import {
@@ -12,13 +13,14 @@ import {
   type TodoStatus,
   type ToolCallBlock,
   type ToolResultBlock,
+  type Workspace,
 } from '@pi/types';
 import { DeclarativeRenderer } from '@/components/plugins/declarative/declarative-renderer';
 import { usePluginStore } from '@/stores/plugin-store';
 import { usePermissionStore } from '@/stores/permission-store';
 import { useAskStore } from '@/stores/ask-store';
 import { useTodoStore } from '@/stores/todo-store';
-import { useUIStore } from '@/stores/ui-store';
+import { openFileInEditor, useUIStore } from '@/stores/ui-store';
 import { useI18n } from '@/i18n';
 import { PermissionRequestCard } from './permission-request-card';
 import { AskCard } from './ask-card';
@@ -170,14 +172,21 @@ export function ToolCallDisplay({
     setExpanded((prev) => !prev);
   };
 
-  // Open the 改动 panel at this file. The inline card is the notification; the
-  // panel is where the whole change (and git) is reviewed. The panel is a
-  // contribution of the editor plugin (protocol 13), not a host view — see
-  // `openChangesPanel` for the no-plugin branch.
+  // Review this file where it lives, as Cursor does: the editor shows the
+  // pending change inline with keep/undo per block. Editor tabs and the review
+  // state are keyed by absolute path, so a cwd-relative argument is resolved
+  // against the workspace; without one, the 改动 panel still finds the file.
+  const queryClient = useQueryClient();
   const openReview = useCallback(() => {
     const path = typeof block.args?.path === 'string' ? block.args.path : undefined;
-    openChangesPanel(path ? { file: path } : undefined);
-  }, [block.args]);
+    const { activeWorkspaceId } = useUIStore.getState();
+    const root = queryClient
+      .getQueryData<Workspace[]>(['workspaces'])
+      ?.find((workspace) => workspace.id === activeWorkspaceId)?.path;
+    const absolute = path ? resolveToolPath(path, root) : null;
+    if (absolute) void openFileInEditor(absolute);
+    else openChangesPanel(path ? { file: path } : undefined);
+  }, [block.args, queryClient]);
 
   const preview = getToolPreview(block);
 
@@ -426,7 +435,7 @@ export function ToolCallDisplay({
                   onClick={openReview}
                   className="text-[0.625rem] text-muted-foreground hover:text-foreground hover:underline"
                 >
-                  {t('在改动面板中查看')}
+                  {t('在编辑器中审阅')}
                 </button>
               </div>
               <DiffView diff={diff} className="max-h-96" />
@@ -460,4 +469,12 @@ export function ToolCallDisplay({
       )}
     </div>
   );
+}
+
+/** The agent's `path` argument as an absolute path, or null when unknowable. */
+function resolveToolPath(path: string, root: string | undefined): string | null {
+  if (/^[A-Za-z]:[\\/]/.test(path) || path.startsWith('/') || path.startsWith('\\\\')) return path;
+  if (!root) return null;
+  const sep = !root.includes('/') && root.includes('\\') ? '\\' : '/';
+  return `${root.replace(/[\\/]+$/, '')}${sep}${path.replace(/^\.?[\\/]+/, '')}`;
 }

@@ -48,7 +48,8 @@ export {
 export { useI18n, useLanguageSync, useLanguageStore, translate, t } from './i18n';
 export type { Language, MessageKey } from './i18n';
 
-export { useUIStore } from './stores/ui-store';
+export { useUIStore, openFileInWorkspace } from './stores/ui-store';
+export { openChangesPanel } from './lib/changes-panel';
 export { useThemeStore } from './stores/theme-store';
 export { useComposerStore } from './stores/composer-store';
 export { usePermissionStore, initPermissionBridge } from './stores/permission-store';

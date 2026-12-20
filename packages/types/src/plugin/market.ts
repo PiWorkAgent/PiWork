@@ -111,8 +111,14 @@ export const PERMISSION_META: PermissionMeta[] = [
   {
     key: 'workspace.changes',
     label: '改动记录',
-    description: '读取本次会话的 agent 改动与 git 工作区改动，并可回退一次 agent 修改',
+    description: '读取本次会话的 agent 改动与 git 改动，并可保留或撤销 agent 的修改',
   },
+  {
+    key: 'workspace.git',
+    label: 'Git 提交与同步',
+    description: '在当前工作区暂存全部改动并提交、切换或新建分支，推送或拉取当前分支（不会强制推送，拉取只做快进）',
+  },
+  { key: 'ai', label: '调用模型', description: '用你在设置里配置的默认模型生成文本（会消耗模型额度）' },
   { key: 'secrets', label: '凭据保管箱', description: '读取指定命名空间的凭据(系统钥匙串加密)' },
 ];
 

@@ -22,7 +22,22 @@ import { windows } from '@main/windows';
 import { APP_NAME } from '@main/branding';
 import { hostWindowOf } from './guard';
 import { createAuthIpc, type AuthIpc } from './auth.js';
-import { readWorkspaceDiff, registerGitIpc, type GitDiffResult } from './git.js';
+import {
+  commitWorkspace,
+  listBranches,
+  pullWorkspace,
+  readGitLog,
+  pushWorkspace,
+  switchBranch,
+  readGitStatus,
+  readWorkspaceDiff,
+  registerGitIpc,
+  type GitActionResult,
+  type GitBranchesResult,
+  type GitDiffResult,
+  type GitLogResult,
+  type GitStatusResult,
+} from './git.js';
 import { registerCheckpointIpc } from '@main/checkpoints';
 
 // Services are created during registerIpcHandlers() (called from app.whenReady)
@@ -52,6 +67,26 @@ export async function hostSessionMessages(sessionId: string): Promise<Message[]>
 export function hostWorkspaceDiff(workspaceId: string): Promise<GitDiffResult> {
   return readWorkspaceDiff(workspaceService, workspaceId);
 }
+
+/** Git status / commit / push for the plugin capabilities (protocol 15). */
+export const hostGit = {
+  status: (workspaceId: string): Promise<GitStatusResult> =>
+    readGitStatus(workspaceService, workspaceId),
+  commit: (workspaceId: string, message: string): Promise<GitActionResult> =>
+    commitWorkspace(workspaceService, workspaceId, message),
+  push: (workspaceId: string): Promise<GitActionResult> =>
+    pushWorkspace(workspaceService, workspaceId),
+  pull: (workspaceId: string): Promise<GitActionResult> =>
+    pullWorkspace(workspaceService, workspaceId),
+  log: (workspaceId: string, limit?: number): Promise<GitLogResult> =>
+    readGitLog(workspaceService, workspaceId, limit),
+  branches: (workspaceId: string): Promise<GitBranchesResult> =>
+    listBranches(workspaceService, workspaceId),
+  switchBranch: (
+    workspaceId: string,
+    target: { branch?: string; remote?: string; create?: boolean },
+  ): Promise<GitActionResult> => switchBranch(workspaceService, workspaceId, target),
+};
 
 /**
  * The slice of the workspace file index the renderer can configure. Building

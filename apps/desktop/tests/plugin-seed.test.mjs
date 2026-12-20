@@ -1,9 +1,9 @@
 /**
  * First-party plugin seeding.
  *
- * The installer ships the editor plugin as a directory under
- * `<resources>/editor-plugin` and main copies it into the USER plugins root on
- * launch. The copy must behave like a market install:
+ * The installer ships the first-party plugins as directories under
+ * `<resources>/plugin-seed/<id>` and main copies each into the USER plugins
+ * root on launch. The copy must behave like a market install:
  *
  *   - it happens once — an existing directory is the user's copy, at whatever
  *     version their updates left it;
@@ -163,7 +163,7 @@ test('a single-plugin root and a directory of plugins both work', () => {
       [[EDITOR_ID, '0.3.0']],
     );
 
-    // A flat seed root (manifest at the top) is the packaged layout.
+    // A flat seed root (manifest at the top) is a single-plugin dev override.
     const flat = join(root, 'flat');
     mkdirSync(join(flat, 'dist'), { recursive: true });
     writeFileSync(

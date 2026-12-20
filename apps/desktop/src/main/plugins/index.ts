@@ -23,7 +23,7 @@ import type {
 } from '@pi/types';
 import { PLUGIN_PROTOCOL_VERSION, isTextPath } from '@pi/types';
 import { ProcessManager } from '@main/processes/manager';
-import type { GitDiffResult } from '@main/ipc/git';
+import type { GitDiffResult, HostGit } from '@main/ipc/git';
 import { PluginRegistry } from './registry';
 import { parseFrontmatter } from '@earendil-works/pi-coding-agent';
 import { CapabilityHub } from './capability-hub';
@@ -189,6 +189,8 @@ export class PluginSystem {
     sessionMessages?: (sessionId: string) => Promise<Message[]>;
     /** Working-tree diff, for `changes.git` (protocol 13). */
     workspaceDiff?: (workspaceId: string) => Promise<GitDiffResult>;
+    /** Git status / commit / push, for `git.*` (protocol 15). */
+    git?: HostGit;
     /**
      * Main passes the 设置 → 通用 → 下载源 resolver so the index, plugin zips,
      * and documentation use the selected source.
@@ -250,6 +252,7 @@ export class PluginSystem {
         this.eventSink?.sendToSession(sessionId, channel, payload),
       sessionMessages: opts?.sessionMessages,
       workspaceDiff: opts?.workspaceDiff,
+      git: opts?.git,
       panelTabs: {
         setTabState: (pluginId, params) => this.panelTabs.setTabState(pluginId, params),
         listTabs: (pluginId) => this.panelTabs.listTabsForPlugin(pluginId),
@@ -658,15 +661,22 @@ export class PluginSystem {
   }
 
   /**
-   * Push a host event to every running backend holding the permission — or,
-   * without a permission, to every running backend (e.g. session.changed,
-   * which every session-scoped backend needs regardless of its capabilities).
+   * Push a host event to every running backend holding the permission (any
+   * one of them, when several are given) — or, without a permission, to every
+   * running backend (e.g. session.changed, which every session-scoped backend
+   * needs regardless of its capabilities).
    */
-  pushHostEvent(event: string, permission: string | undefined, data?: unknown): void {
+  pushHostEvent(
+    event: string,
+    permission: string | readonly string[] | undefined,
+    data?: unknown,
+  ): void {
+    const required = permission === undefined ? undefined : [permission].flat();
     for (const [pluginId, proc] of this.processes) {
       const plugin = this.registry.get(pluginId);
       if (!plugin?.enabled) continue;
-      if (permission !== undefined && !(plugin.manifest.permissions ?? []).includes(permission)) continue;
+      const granted = plugin.manifest.permissions ?? [];
+      if (required && !required.some((p) => granted.includes(p))) continue;
       try {
         proc.pushHostEvent(event, data);
       } catch { /* best-effort */ }

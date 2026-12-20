@@ -1,5 +1,10 @@
 import { ipcMain } from 'electron';
-import type { CheckpointEntry, CheckpointRevertResult } from '@pi/types';
+import type {
+  CheckpointEntry,
+  CheckpointRevertResult,
+  PendingFileChange,
+  ReviewActionResult,
+} from '@pi/types';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
 import { join, resolve } from 'node:path';
@@ -12,6 +17,12 @@ import {
   sessionDirFor,
   takeSnapshot,
 } from './store.js';
+import {
+  keepReviewFile,
+  listPendingChanges,
+  setReviewBaseline,
+  undoReviewFile,
+} from './review.js';
 
 /** The built-in tools that write files. `bash` is deliberately not covered. */
 const SNAPSHOT_TOOLS = new Set(['edit', 'write']);
@@ -126,6 +137,65 @@ export function revertSessionCheckpoint(
       kind: 'change',
       source: 'revert',
     });
+  }
+  return result;
+}
+
+const reviewListeners = new Set<(sessionId: string) => void>();
+
+/**
+ * Told whenever a conversation's review state moves without a file write
+ * (a keep). Undo also reports here, after its `file.changed`.
+ */
+export function onReviewChanged(listener: (sessionId: string) => void): () => void {
+  reviewListeners.add(listener);
+  return () => reviewListeners.delete(listener);
+}
+
+function notifyReviewChanged(sessionId: string): void {
+  for (const listener of reviewListeners) {
+    try {
+      listener(sessionId);
+    } catch {
+      // One broken subscriber must not stop the others.
+    }
+  }
+}
+
+/** Agent changes of one conversation the user has not kept or undone. */
+export function listSessionPendingChanges(sessionId: string): PendingFileChange[] {
+  return listPendingChanges(sessionDirFor(checkpointBaseDir(), sessionId));
+}
+
+/** Keep a file's change as it is on disk now. */
+export function keepSessionFileCurrent(sessionId: string, path: string): ReviewActionResult {
+  const result = keepReviewFile(sessionDirFor(checkpointBaseDir(), sessionId), path);
+  if (result.ok) notifyReviewChanged(sessionId);
+  return result;
+}
+
+/** Keep part of a file's change: its baseline becomes `content` (null: absent). */
+export function keepSessionFile(
+  sessionId: string,
+  path: string,
+  content: string | null,
+): ReviewActionResult {
+  const result = setReviewBaseline(sessionDirFor(checkpointBaseDir(), sessionId), path, content);
+  if (result.ok) notifyReviewChanged(sessionId);
+  return result;
+}
+
+/** Undo a file's pending change: write its baseline back and announce it. */
+export function undoSessionFile(sessionId: string, path: string): ReviewActionResult {
+  const result = undoReviewFile(sessionDirFor(checkpointBaseDir(), sessionId), path);
+  if (result.ok && result.path) {
+    publishFileChanged({
+      workspaceId: null,
+      path: result.path,
+      kind: 'change',
+      source: 'revert',
+    });
+    notifyReviewChanged(sessionId);
   }
   return result;
 }

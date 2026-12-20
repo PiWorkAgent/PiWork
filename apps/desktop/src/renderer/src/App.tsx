@@ -24,6 +24,8 @@ import {
   useTodoStore,
   initTodoBridge,
   openDroppedPaths,
+  openFileInWorkspace,
+  openChangesPanel,
   initToolBridge,
   initPluginVoiceBridge,
   getPluginBridge,
@@ -68,10 +70,9 @@ const queryClient = new QueryClient({
  */
 const HOST_PANELS: PanelEntry[] = [
   { id: 'host:plugins', title: '插件中心', icon: 'puzzle', source: 'host', keepAlive: 'never', region: 'right' },
-  // 改动 is not here: the review surface is a panel the editor plugin
-  // contributes (protocol 13), next to the code it describes. Chat cards open
-  // it through `openChangesPanel`, which explains itself when the plugin is
-  // disabled.
+  // 改动 is not here: the review surface is a plugin panel (com.pi.changes).
+  // Chat cards and other plugins (`changes.show`) open it through
+  // `openChangesPanel`, which explains itself when the plugin is disabled.
   // The browser is a plugin panel now (com.pi.browser): its page embeds the
   // host's engine view via piSDK.liveSlot. The engine and its session stay
   // host-owned — the plugin only positions and drives it.
@@ -259,6 +260,10 @@ function AppContent() {
             else if (region === 'left') useUIStore.getState().setSidebarOpen(true);
           }
         }
+      } else if (event.type === 'file-open') {
+        void openFileInWorkspace(event.path, event.line ? { line: event.line } : {});
+      } else if (event.type === 'changes-open') {
+        openChangesPanel(event.file ? { file: event.file } : undefined);
       } else if (event.type === 'panel-close') {
         const target = event.panelId
           ? `plugin:${event.pluginId}:${event.panelId}`

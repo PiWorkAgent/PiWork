@@ -54,30 +54,31 @@ afterPack: "./scripts/after-pack.cjs"
 
 # ── First-party plugin seed ──
 #
-# The editor plugin's built copy ships here and is COPIED into the user's
-# plugins directory on first launch (src/main/plugins/seed.ts): an ordinary
-# install the user can disable, update, roll back or uninstall. It is not a
-# `builtin` plugin root — see the note below for why that failed before.
-# Built by scripts/build-editor-seed.mjs (runs as part of every pack script).
-# It carries its own bundled language servers (~60 MB), which is why it is
-# only the editor and not the whole first-party set.
+# The built copies of the code editor (com.pi.editor) and the 改动 review
+# panel (com.pi.changes) ship here, one directory per plugin, and are COPIED
+# into the user's plugins directory on first launch (src/main/plugins/seed.ts):
+# ordinary installs the user can disable, update, roll back or uninstall. It is
+# not a `builtin` plugin root — see the note below for why that failed before.
+# Built by scripts/build-plugin-seed.mjs (runs as part of every pack script).
+# The editor carries its own bundled language servers (~60 MB), which is why
+# the seed stops at these two and not the whole first-party set.
 extraResources:
   # `node_modules` needs its OWN source entry: electron-builder's file filter
   # hard-drops a `node_modules` directory that sits at the root of a FileSet's
   # `from` (app-builder-lib `createFilter`: `relative === "node_modules"` →
   # false). Sourcing the directory directly re-roots it, so the language
   # servers inside it (typescript, pyright, typescript-language-server) ship.
-  - from: "build/editor-plugin-seed/node_modules/"
-    to: "editor-plugin/node_modules/"
-  - from: "build/editor-plugin-seed/"
-    to: "editor-plugin/"
+  - from: "build/plugin-seed/com.pi.editor/node_modules/"
+    to: "plugin-seed/com.pi.editor/node_modules/"
+  - from: "build/plugin-seed/"
+    to: "plugin-seed/"
 
 # ── No built-in plugins, and no bundled market ──
 #
-# There is no `builtin` plugin ROOT. The only plugin that ships with the app
-# is the editor, and it is SEEDED (copied to `~/.pi/agent/plugins/` on first
-# launch) so it behaves exactly like a market install — the user can disable,
-# update, roll back or uninstall it, and an update is never shadowed by a
+# There is no `builtin` plugin ROOT. The only plugins that ship with the app
+# are the editor and 改动, and they are SEEDED (copied to `~/.pi/agent/plugins/`
+# on first launch) so they behave exactly like market installs — the user can
+# disable, update, roll back or uninstall them, and an update is never shadowed by a
 # stale bundled copy. Everything else is distributed through the plugin
 # marketplace and installed to `~/.pi/agent/plugins/` (the registry's `user`
 # root).

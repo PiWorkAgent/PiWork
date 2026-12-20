@@ -67,7 +67,7 @@ function callDirFor(sessionDir: string, callId: string): string {
   return join(sessionDir, sha256(callId).slice(0, 16));
 }
 
-function isInside(cwd: string, path: string): boolean {
+export function isInside(cwd: string, path: string): boolean {
   const root = resolve(cwd);
   const target = resolve(path);
   const rel = relative(root, target);
@@ -203,6 +203,23 @@ function toEntry(meta: CheckpointMeta): CheckpointEntry {
     reverted: meta.reverted === true,
     ...(meta.skipped ? { skipped: meta.skipped } : {}),
   };
+}
+
+/** Every snapshot of a session with its directory, in no particular order. */
+export function listSnapshotMetas(sessionDir: string): Array<{ dir: string; meta: CheckpointMeta }> {
+  if (!existsSync(sessionDir)) return [];
+  const out: Array<{ dir: string; meta: CheckpointMeta }> = [];
+  for (const name of readdirSync(sessionDir)) {
+    const dir = join(sessionDir, name);
+    const meta = readMeta(dir);
+    if (meta) out.push({ dir, meta });
+  }
+  return out;
+}
+
+/** The pre-edit bytes a snapshot captured. */
+export function readSnapshotContent(dir: string): Buffer {
+  return readFileSync(join(dir, 'content.bin'));
 }
 
 /** Newest first. */

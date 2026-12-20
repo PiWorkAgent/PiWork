@@ -434,9 +434,11 @@ export interface PluginHandlers {
    * - `browser.urlChanged` / `browser.tabOpened` — browser permission only.
    * - `voice.playback` — `{ key, playing }`, voice permission only.
    * - `file.changed` — `FileChangedEvent`, plugins with the `workspace.files`
-   *   permission only. Fired for agent edits, checkpoint reverts, renames and
+   *   or `workspace.changes` permission only. Fired for agent edits, checkpoint reverts, renames and
    *   workspace writes; an open editor reloads a clean buffer or raises its
    *   conflict bar.
+   * - `changes.reviewChanged` — `{ sessionId }`, `workspace.changes` only. A
+   *   conversation's keep/undo review state moved (protocol 15).
    */
   onHostEvent?(event: string, data: unknown, ctx: PluginContext): void;
   /**

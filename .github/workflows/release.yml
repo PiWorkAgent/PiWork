@@ -118,6 +118,11 @@ jobs:
       - name: Build
         run: pnpm build
 
+      # 首方插件（代码编辑器、改动）随安装包内置，首次启动复制到用户插件目录。
+      # electron-builder 对缺失的 extraResources 只发警告，必须在这里先准备好。
+      - name: Stage first-party plugin seed
+        run: node apps/desktop/scripts/build-plugin-seed.mjs
+
       # Windows 运行时依赖 bash（MinGit busybox），打包前必须下载到 bash-bundle/。
       - name: Download Windows shell bundle
         if: matrix.platform == 'win'

@@ -388,6 +388,14 @@ export type CapabilityMethod =
   | 'workspace.file.stat'
   | 'workspace.file.delete'
   /**
+   * Open a workspace file through the host's routing (protocol 15): the
+   * editor or viewer that claims it, like a click in the file tree. The
+   * caller never learns which plugin took it.
+   */
+  | 'workspace.file.open'
+  /** Open the 改动 panel, whichever plugin contributes it (protocol 15). */
+  | 'changes.show'
+  /**
    * Conversation review data (protocol 13): the agent's edit/write history
    * grouped per file, which calls can still be reverted, the workspace's
    * working-tree diff, and the revert call itself. A plugin that owns the
@@ -397,6 +405,21 @@ export type CapabilityMethod =
   | 'changes.checkpoints'
   | 'changes.git'
   | 'changes.revert'
+  /**
+   * Keep/undo review (protocol 15): files still differing from their
+   * baseline, moving a baseline (keep), writing it back (undo).
+   */
+  | 'changes.pending'
+  | 'git.status'
+  | 'git.commit'
+  | 'git.push'
+  | 'git.pull'
+  | 'git.log'
+  | 'git.branches'
+  | 'git.switch'
+  | 'changes.keepFile'
+  | 'changes.setBaseline'
+  | 'changes.undoFile'
   /** Managed child processes (protocol 12) declared in contributes.processes. */
   | 'subprocess.spawn'
   | 'subprocess.write'
