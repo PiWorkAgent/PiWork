@@ -387,6 +387,8 @@ export type CapabilityMethod =
   | 'workspace.file.write'
   | 'workspace.file.stat'
   | 'workspace.file.delete'
+  /** One folder's entries (protocol 15), for breadcrumb and file pickers. */
+  | 'workspace.dir.list'
   /**
    * Open a workspace file through the host's routing (protocol 15): the
    * editor or viewer that claims it, like a click in the file tree. The
@@ -545,6 +547,27 @@ export interface WorkspaceFileDeleteParams {
   workspaceId: string;
   path: string;
   expectedMtime?: number;
+}
+
+export interface WorkspaceDirListParams {
+  workspaceId: string;
+  /** Absolute, or relative to the workspace root; empty for the root itself. */
+  path?: string;
+}
+
+export interface WorkspaceDirEntry {
+  name: string;
+  /** Absolute path. */
+  path: string;
+  kind: 'dir' | 'file';
+}
+
+export interface WorkspaceDirListResult {
+  path: string;
+  /** Folders first, then files, each sorted by name. */
+  entries: WorkspaceDirEntry[];
+  /** More entries existed than the host returns in one listing. */
+  truncated: boolean;
 }
 
 export interface WorkspaceFileDeleteResult {

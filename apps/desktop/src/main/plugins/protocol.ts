@@ -2,6 +2,7 @@ import { protocol } from 'electron';
 import { existsSync, readFileSync, statSync, openSync, readSync, closeSync } from 'fs';
 import { extname, isAbsolute, join, resolve, sep } from 'path';
 import type { PluginRegistry } from './registry';
+import { assertInsideWorkspace } from '@main/files/path-utils';
 import { PANEL_QUERY_PARAM } from '@pi/types';
 import { PI_SDK_FILENAME, buildPluginSdkJs } from './plugin-sdk-js';
 
@@ -9,6 +10,18 @@ export const PI_PLUGIN_SCHEME = 'pi-plugin';
 
 /** Reserved first path segments (host-provided, not plugin files). */
 const WS_FILE_ENDPOINT = '/ws-file';
+/**
+ * `pi-plugin://<id>/__ws/<encoded workspaceId>/<relative path>` — a workspace
+ * file by path, so a preview's `<base href>` resolves relative assets.
+ */
+const WORKSPACE_PREFIX = '/__ws/';
+/**
+ * Workspace HTML is the user's content, not the plugin's: whatever frame it
+ * lands in, it gets an opaque origin and never the plugin page's SDK.
+ */
+const WORKSPACE_HTML_CSP = 'sandbox allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock';
+
+type ResolveWorkspaceRoot = (workspaceId: string) => Promise<string | null>;
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -76,9 +89,16 @@ export function registerPluginSchemePrivileges(): void {
  * `Origin-Agent-Cluster: 1` so each plugin origin gets its own renderer
  * process (site isolation).
  */
-export function registerPluginProtocolHandler(registry: PluginRegistry): void {
+export function registerPluginProtocolHandler(
+  registry: PluginRegistry,
+  resolveWorkspaceRoot?: ResolveWorkspaceRoot,
+): void {
   protocol.handle(PI_PLUGIN_SCHEME, async (request) => {
     try {
+      const url = new URL(request.url);
+      if (url.pathname.startsWith(WORKSPACE_PREFIX)) {
+        return await serveWorkspacePath(registry, resolveWorkspaceRoot, url);
+      }
       return await handleRequest(registry, request);
     } catch (err) {
       console.error('[pi-plugin] handler error:', err);
@@ -231,6 +251,56 @@ function serveWorkspaceFile(registry: PluginRegistry, pluginId: string, url: URL
   return new Response(new Uint8Array(readFileSync(filePath)), {
     headers: { ...commonHeaders, 'Content-Length': String(stat.size) },
   });
+}
+
+/**
+ * A workspace file addressed by path, for previews (protocol 15). Gated like
+ * `workspace.file.read` — the requesting plugin needs `workspace.files`, and
+ * the path is confined to a real workspace, through symlinks too.
+ */
+export async function serveWorkspacePath(
+  registry: Pick<PluginRegistry, 'get'>,
+  resolveWorkspaceRoot: ResolveWorkspaceRoot | undefined,
+  url: URL,
+): Promise<Response> {
+  const pluginId = url.hostname.toLowerCase();
+  const permissions = registry.get(pluginId)?.manifest.permissions ?? [];
+  if (!permissions.includes('workspace.files')) {
+    return new Response('Forbidden: plugin lacks workspace.files permission', { status: 403 });
+  }
+  // Split before decoding: the workspace id is one encoded segment and may
+  // itself contain slashes.
+  const rest = url.pathname.slice(WORKSPACE_PREFIX.length);
+  const cut = rest.indexOf('/');
+  if (cut <= 0) return new Response('Bad Request', { status: 400 });
+  let workspaceId: string;
+  let relPath: string;
+  try {
+    workspaceId = decodeURIComponent(rest.slice(0, cut));
+    relPath = decodeURIComponent(rest.slice(cut + 1));
+  } catch {
+    return new Response('Bad Request', { status: 400 });
+  }
+  const root = resolveWorkspaceRoot ? await resolveWorkspaceRoot(workspaceId) : null;
+  if (!root) return new Response('Unknown workspace', { status: 404 });
+  let filePath: string;
+  try {
+    filePath = assertInsideWorkspace(root, relPath);
+  } catch {
+    return new Response('Forbidden', { status: 403 });
+  }
+  if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+    return new Response('Not found', { status: 404 });
+  }
+  const ext = extname(filePath).toLowerCase();
+  const headers: Record<string, string> = {
+    'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream',
+    'Cache-Control': 'no-cache',
+  };
+  if (ext === '.html' || ext === '.htm' || ext === '.svg') {
+    headers['Content-Security-Policy'] = WORKSPACE_HTML_CSP;
+  }
+  return new Response(new Uint8Array(readFileSync(filePath)), { headers });
 }
 
 /**

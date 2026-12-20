@@ -161,6 +161,7 @@ export class PluginSystem {
    */
   private readonly resolveSessionWorkspace?: (sessionId?: string) => string | null;
   private readonly resolveDownloadUrls?: (url: string) => string[];
+  private readonly resolveWorkspaceRoot?: (workspaceId: string) => Promise<string | null>;
 
   constructor(opts?: {
     agentDir?: string;
@@ -200,6 +201,7 @@ export class PluginSystem {
     this.eventSink = opts?.eventSink;
     this.resolveSessionWorkspace = opts?.resolveSessionWorkspace;
     this.resolveDownloadUrls = opts?.resolveDownloadUrls;
+    this.resolveWorkspaceRoot = opts?.resolveWorkspaceRoot;
     this.registry = new PluginRegistry({ ...opts, appVersion: app.getVersion() });
     this.processManager = new ProcessManager({
       send: (pluginId, event, data) => {
@@ -292,7 +294,7 @@ export class PluginSystem {
         console.log(`[plugins] seeded first-party plugin(s): ${seeded.seeded.join(', ')}`);
       }
       this.registry.scan();
-      registerPluginProtocolHandler(this.registry);
+      registerPluginProtocolHandler(this.registry, this.resolveWorkspaceRoot);
     } catch (err) {
       console.error('[plugins] registry scan failed:', err instanceof Error ? err.message : err);
     }

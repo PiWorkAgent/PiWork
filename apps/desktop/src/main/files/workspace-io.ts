@@ -1,5 +1,9 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import type {
+  WorkspaceDirEntry,
+  WorkspaceDirListParams,
+  WorkspaceDirListResult,
   WorkspaceFileDeleteParams,
   WorkspaceFileDeleteResult,
   WorkspaceFileReadParams,
@@ -14,7 +18,7 @@ import {
   deleteFileWithMtimeGuard,
   writeFileWithMtimeGuard,
 } from '@pi/sdk-wrapper/adapters';
-import { assertInsideWorkspace } from './path-utils.js';
+import { assertInsideWorkspace, resolveWorkspacePath } from './path-utils.js';
 import { publishFileChanged } from './changed.js';
 
 const DEFAULT_READ_BYTES = 2 * 1024 * 1024;
@@ -95,6 +99,50 @@ export function statWorkspaceFile(
     mtime: stat.mtimeMs,
     isFile: stat.isFile(),
     isDirectory: stat.isDirectory(),
+  };
+}
+
+const MAX_DIR_ENTRIES = 2000;
+/** Never useful in a picker, and `.git` can hold many thousands of entries. */
+const HIDDEN_ENTRIES = new Set(['.git', '.DS_Store', 'Thumbs.db']);
+
+export function listWorkspaceDir(
+  root: string,
+  params: WorkspaceDirListParams,
+): WorkspaceDirListResult {
+  const raw = params.path ?? '';
+  const path = raw === '' || resolveWorkspacePath(root, raw) === resolve(root)
+    ? resolve(root)
+    : assertInsideWorkspace(root, raw);
+  if (!statSync(path).isDirectory()) {
+    throw new Error(`workspace.dir: not a directory: ${raw}`);
+  }
+  const entries: WorkspaceDirEntry[] = [];
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    if (HIDDEN_ENTRIES.has(entry.name)) continue;
+    let isDir = entry.isDirectory();
+    if (entry.isSymbolicLink()) {
+      // Only links that stay inside the workspace are listed; their kind is the target's.
+      try {
+        const target = assertInsideWorkspace(root, join(path, entry.name));
+        isDir = statSync(target).isDirectory();
+      } catch {
+        continue;
+      }
+    } else if (!isDir && !entry.isFile()) {
+      continue;
+    }
+    entries.push({ name: entry.name, path: join(path, entry.name), kind: isDir ? 'dir' : 'file' });
+  }
+  entries.sort((a, b) =>
+    a.kind !== b.kind
+      ? a.kind === 'dir' ? -1 : 1
+      : a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }),
+  );
+  return {
+    path,
+    entries: entries.slice(0, MAX_DIR_ENTRIES),
+    truncated: entries.length > MAX_DIR_ENTRIES,
   };
 }
 

@@ -14,6 +14,7 @@ import { TabRegistry } from '@main/browser/tab-registry';
 import { extractOfficeText } from './office-extract';
 import {
   deleteWorkspaceFile,
+  listWorkspaceDir,
   readWorkspaceFile,
   statWorkspaceFile,
   writeWorkspaceFile,
@@ -1018,6 +1019,16 @@ export class CapabilityHub {
         return statWorkspaceFile(root, {
           workspaceId: String(params.workspaceId),
           path: String(params.path ?? ''),
+        });
+      },
+    });
+    this.capabilities.set('workspace.dir.list', {
+      permission: 'workspace.files',
+      handler: async ({ params }) => {
+        const root = await this.workspaceRootFor(params.workspaceId);
+        return listWorkspaceDir(root, {
+          workspaceId: String(params.workspaceId),
+          path: typeof params.path === 'string' ? params.path : '',
         });
       },
     });

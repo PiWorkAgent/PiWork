@@ -84,8 +84,13 @@ export const nativeImage = {
   createFromPath: () => ({ isEmpty: () => true }),
   createEmpty: () => ({ isEmpty: () => true }),
 };
+export const protocol = {
+  registerSchemesAsPrivileged: () => {},
+  handle: () => {},
+};
 
 export default {
+  protocol,
   ipcMain,
   utilityProcess,
   app,
