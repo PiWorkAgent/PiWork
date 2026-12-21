@@ -1,20 +1,25 @@
 import { useRef, useEffect } from 'react';
+import { Folder } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useI18n } from '@/i18n';
+import type { MessageKey } from '@/i18n';
+import {
+  getVisibleMentionItems,
+  parseMentionQuery,
+  type MentionItem,
+  type MentionTarget,
+} from './mention-items';
 
-export type MentionTarget = 'workspace' | 'session' | 'file' | 'folder' | 'code';
-
-export interface MentionItem {
-  id: string;
-  type: MentionTarget;
-  label: string;
-  description?: string;
-}
+export type { MentionItem, MentionTarget } from './mention-items';
+export { getVisibleMentionItems } from './mention-items';
 
 interface MentionMenuProps {
   items: MentionItem[];
   query: string;
   highlightedIndex: number;
   onSelect: (item: MentionItem) => void;
+  loading?: boolean;
+  error?: boolean;
 }
 
 const typeIcons: Record<MentionTarget, string> = {
@@ -25,35 +30,25 @@ const typeIcons: Record<MentionTarget, string> = {
   code: 'C',
 };
 
-const typeLabels: Record<MentionTarget, string> = {
-  workspace: 'Workspace',
-  session: 'Session',
-  file: 'File',
-  folder: 'Folder',
-  code: 'Code',
+const typeLabels: Record<MentionTarget, MessageKey> = {
+  workspace: '工作区',
+  session: '会话',
+  file: '文件',
+  folder: '文件夹',
+  code: '代码',
 };
 
-/**
- * Filter mention items by query, then reorder them into the grouped order the
- * menu renders (group by type, in order of first appearance). Keyboard
- * navigation indexes into this list, so it must stay in sync with what is on
- * screen — otherwise Enter selects a different item than the highlighted row.
- */
-export function getVisibleMentionItems(items: MentionItem[], query: string): MentionItem[] {
-  const filtered = query
-    ? items.filter((i) => i.label.toLowerCase().includes(query.toLowerCase()))
-    : items;
-
-  const grouped: Record<string, MentionItem[]> = {};
-  for (const item of filtered) {
-    if (!grouped[item.type]) grouped[item.type] = [];
-    grouped[item.type].push(item);
-  }
-  return Object.values(grouped).flat();
-}
-
-export function MentionMenu({ items, query, highlightedIndex, onSelect }: MentionMenuProps) {
+export function MentionMenu({
+  items,
+  query,
+  highlightedIndex,
+  onSelect,
+  loading = false,
+  error = false,
+}: MentionMenuProps) {
+  const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
+  const { dir, browsing } = parseMentionQuery(query);
 
   // Automatically scroll the highlighted item into view
   useEffect(() => {
@@ -64,7 +59,10 @@ export function MentionMenu({ items, query, highlightedIndex, onSelect }: Mentio
 
   const filtered = getVisibleMentionItems(items, query);
 
-  if (filtered.length === 0) return null;
+  // Outside folder browsing an empty menu is hidden entirely (no matches is
+  // not a state worth showing). While browsing, keep the header up so the
+  // user can see which folder they are in and why it is empty.
+  if (filtered.length === 0 && !browsing) return null;
 
   const grouped = filtered.reduce(
     (acc, item) => {
@@ -79,38 +77,56 @@ export function MentionMenu({ items, query, highlightedIndex, onSelect }: Mentio
 
   return (
     <div className="absolute bottom-full left-0 mb-2 w-80 rounded-lg border bg-popover shadow-md z-50">
+      {browsing && (
+        <div className="flex items-center gap-1.5 border-b px-2 py-1.5 text-[0.6875rem] text-muted-foreground">
+          <Folder className="h-3 w-3 shrink-0" />
+          <span className="truncate font-medium">
+            {dir ? `@${dir}` : t('工作区根目录')}
+          </span>
+        </div>
+      )}
       <div ref={containerRef} className="max-h-72 overflow-y-auto p-1">
-        {Object.entries(grouped).map(([type, groupItems]) => (
-          <div key={type}>
-            <div className="px-2 py-1.5 text-[0.625rem] font-semibold uppercase text-muted-foreground">
-              {typeLabels[type as MentionTarget] || type}
-            </div>
-            {groupItems.map((item) => {
-              const currentIdx = idx++;
-              return (
-                <div
-                  key={item.id}
-                  data-index={currentIdx}
-                  className={cn(
-                    'flex items-center gap-2 rounded-sm px-2 py-1.5 text-sm cursor-pointer',
-                    currentIdx === highlightedIndex && 'bg-accent text-accent-foreground',
-                  )}
-                  onMouseDown={(e) => { e.preventDefault(); onSelect(item); }}
-                >
-                  <span className="flex h-5 w-5 items-center justify-center rounded bg-muted text-[0.625rem] font-bold text-muted-foreground shrink-0">
-                    {typeIcons[item.type as MentionTarget] || '?'}
-                  </span>
-                  <span className="font-medium truncate">@{item.label}</span>
-                  {item.description && (
-                    <span className="ml-auto text-xs text-muted-foreground shrink-0">
-                      {item.description}
-                    </span>
-                  )}
-                </div>
-              );
-            })}
+        {filtered.length === 0 ? (
+          <div className="px-2 py-3 text-xs text-muted-foreground">
+            {loading ? t('加载中…') : error ? t('无法读取该文件夹') : t('没有匹配的条目')}
           </div>
-        ))}
+        ) : (
+          Object.entries(grouped).map(([type, groupItems]) => (
+            <div key={type}>
+              <div className="px-2 py-1.5 text-[0.625rem] font-semibold uppercase text-muted-foreground">
+                {typeLabels[type as MentionTarget] ? t(typeLabels[type as MentionTarget]) : type}
+              </div>
+              {groupItems.map((item) => {
+                const currentIdx = idx++;
+                const shown =
+                  item.path !== undefined
+                    ? `${item.path}${item.type === 'folder' ? '/' : ''}`
+                    : item.label;
+                return (
+                  <div
+                    key={item.id}
+                    data-index={currentIdx}
+                    className={cn(
+                      'flex items-center gap-2 rounded-sm px-2 py-1.5 text-sm cursor-pointer',
+                      currentIdx === highlightedIndex && 'bg-accent text-accent-foreground',
+                    )}
+                    onMouseDown={(e) => { e.preventDefault(); onSelect(item); }}
+                  >
+                    <span className="flex h-5 w-5 items-center justify-center rounded bg-muted text-[0.625rem] font-bold text-muted-foreground shrink-0">
+                      {typeIcons[item.type as MentionTarget] || '?'}
+                    </span>
+                    <span className="font-medium truncate">@{shown}</span>
+                    {item.description && (
+                      <span className="ml-auto text-xs text-muted-foreground shrink-0">
+                        {item.description}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ))
+        )}
       </div>
     </div>
   );

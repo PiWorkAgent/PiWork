@@ -195,8 +195,9 @@ export function ComposerInput({
       // Detect slash commands unless / continues a path or word ("path/to/file"),
       // while still allowing them after CJK text ("看下/help" — no spaces there).
       // The query is any non-space run so typed names with `-`/`:` (extension
-      // commands, `/skill:<name>`) keep the menu open.
-      const slashMatch = textBeforeCursor.match(/(?<![\w.+~/-])\/([^\s]*)$/);
+      // commands, `/skill:<name>`) keep the menu open. `@/` is a mention
+      // (workspace root), not a slash command.
+      const slashMatch = textBeforeCursor.match(/(?<![\w.+~/-@])\/([^\s]*)$/);
       if (slashMatch && onSlashDetected) {
         onSlashDetected(slashMatch[1]);
         return;
@@ -274,7 +275,7 @@ export function ComposerInput({
           onMenuNavigate?.('up');
           return;
         }
-        if (e.key === 'Enter' && !e.shiftKey) {
+        if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
           e.preventDefault();
           onMenuSelect?.();
           return;

@@ -16,8 +16,14 @@ import { ComposerInput } from './composer-input';
 import { SendButton } from './send-button';
 import { FileUploadButton } from './file-upload-button';
 import { SlashCommandMenu, getVisibleCommands } from './slash-command-menu';
-import { MentionMenu, getVisibleMentionItems } from './mention-menu';
-import type { MentionItem } from './mention-menu';
+import { MentionMenu } from './mention-menu';
+import {
+  buildFileMentionItems,
+  getVisibleMentionItems,
+  parseMentionQuery,
+  resolveMentionDir,
+} from './mention-items';
+import type { MentionItem } from './mention-items';
 import { AttachmentPreviewBar } from './attachment-preview-bar';
 import { QueueIndicator } from './queue-indicator';
 import { ModelSelector } from '../model/model-selector';
@@ -521,42 +527,41 @@ export function Composer() {
     enabled: !!activeWorkspaceId,
   });
 
-  // Fetch workspace files for @ mention autocomplete
-  const { data: workspaceFiles } = useQuery({
-    queryKey: ['files', activeWorkspaceId, showMentionMenu],
-    queryFn: () => (activeWorkspaceId ? sdk.file.list(activeWorkspaceId) : []),
-    enabled: !!activeWorkspaceId && showMentionMenu,
+  // `@folder/` browses into that folder: list the directory the query points
+  // at, reusing the file tree's cache key so an already-expanded folder is
+  // instant. For a plain query this is the workspace root.
+  const mentionBrowse = useMemo(() => parseMentionQuery(mentionQuery), [mentionQuery]);
+  const mentionDir = activeWorkspaceId
+    ? resolveMentionDir(activeWorkspaceId, mentionBrowse.dir)
+    : null;
+  const {
+    data: workspaceFiles,
+    isLoading: mentionFilesLoading,
+    isError: mentionFilesError,
+  } = useQuery({
+    queryKey: ['files', activeWorkspaceId, mentionDir],
+    queryFn: () => sdk.file.list(activeWorkspaceId!, mentionDir!),
+    enabled: !!activeWorkspaceId && showMentionMenu && mentionDir !== null,
     staleTime: 30_000,
+    retry: false,
   });
 
   const mentionItems = useMemo<MentionItem[]>(() => {
     const items: MentionItem[] = [];
+    if (mentionBrowse.browsing) {
+      return workspaceFiles ? buildFileMentionItems(workspaceFiles, mentionBrowse.dir) : [];
+    }
     workspaces?.forEach((w) =>
       items.push({ id: `ws-${w.id}`, type: 'workspace', label: w.name, description: `${w.sessionCount} sessions` }),
     );
     sessions?.forEach((s) =>
       items.push({ id: `sess-${s.id}`, type: 'session', label: s.title, description: `${s.messageCount} messages` }),
     );
-    // Include workspace files in autocomplete
-    if (workspaceFiles && workspaceFiles.length > 0) {
-      workspaceFiles.forEach((f) =>
-        items.push({
-          id: `file-${f.path}`,
-          type: f.type === 'directory' ? 'folder' : 'file',
-          label: f.name,
-          description: f.type === 'directory' ? 'Directory' : f.size ? `${Math.round(f.size / 1024)} KB` : undefined,
-        }),
-      );
-    } else {
-      // Fallback placeholders when no workspace or no files loaded
-      items.push(
-        { id: 'file-default', type: 'file', label: 'current file', description: 'Reference current file' },
-        { id: 'folder-default', type: 'folder', label: 'project root', description: 'Reference project folder' },
-        { id: 'code-default', type: 'code', label: 'selection', description: 'Current code selection' },
-      );
+    if (workspaceFiles) {
+      items.push(...buildFileMentionItems(workspaceFiles, ''));
     }
     return items;
-  }, [workspaces, sessions, workspaceFiles]);
+  }, [workspaces, sessions, workspaceFiles, mentionBrowse]);
 
   const handleStopGeneration = useCallback(() => {
     if (!activeSessionId) return;
@@ -1358,7 +1363,7 @@ export function Composer() {
               { name: 'Shift+Enter', desc: t('换行') },
               { name: STEER_SHORTCUT, desc: t('流式回复时引导 agent') },
               { name: '/', desc: t('打开命令菜单，快速操作') },
-              { name: '@', desc: t('提及文件、工作区或会话') },
+              { name: '@', desc: t('提及文件、文件夹、工作区或会话') },
             ],
           },
         ]);
@@ -1743,20 +1748,15 @@ export function Composer() {
 
   const handleMentionDetect = useCallback(
     (query: string) => {
-      // Only show menu when there are actual matches; otherwise Enter key
-      // gets intercepted for empty-menu selection and the message won't send.
-      const hasMatch = mentionItems.some(
-        (i) => !query || i.label.toLowerCase().includes(query.toLowerCase()),
-      );
-      if (!hasMatch) {
-        setShowMentionMenu(false);
-        return;
-      }
+      // Keep the query even when it has no matches yet: `@src/` only resolves
+      // once its directory listing loads, and an empty menu simply renders
+      // nothing. ComposerInput only claims Enter while visible items exist, so
+      // a message with an unknown `@word` still sends normally.
       setHighlightedMentionIndex(0);
       setShowMentionMenu(true, query);
       setShowSlashMenu(false);
     },
-    [setShowMentionMenu, setShowSlashMenu, mentionItems],
+    [setShowMentionMenu, setShowSlashMenu],
   );
 
   const handleSlashDismiss = useCallback(() => {
@@ -1854,7 +1854,18 @@ export function Composer() {
         if (!item) return;
       }
       const withoutMention = value.replace(/@([^\s]*)$/, '');
-      const tokenText = `@${item.label}`;
+      // Selecting a folder drills into it: keep the menu open on its children
+      // so the user can go deeper or pick a file. Esc (or typing a space) ends
+      // the menu with `@folder/` kept as the folder reference.
+      if (item.type === 'folder' && item.path) {
+        const dir = `${item.path}/`;
+        setValue(`${withoutMention}@${dir}`);
+        setHighlightedMentionIndex(0);
+        setShowMentionMenu(true, dir);
+        setTokenInsertVersion((v) => v + 1);
+        return;
+      }
+      const tokenText = `@${item.path ?? item.label}`;
       setValue(`${withoutMention}${tokenText}\u00A0`);
       setShowMentionMenu(false);
       setHighlightedMentionIndex(0);
@@ -1954,6 +1965,8 @@ export function Composer() {
             query={mentionQuery}
             highlightedIndex={highlightedMentionIndex}
             onSelect={handleMentionSelect}
+            loading={mentionFilesLoading}
+            error={mentionFilesError}
           />
         )}
 
@@ -1970,7 +1983,7 @@ export function Composer() {
           placeholder={
             isStreaming ? t('按 Enter 继续追问，或点「引导」改变方向…') : undefined
           }
-          showMenu={showSlashMenu || showMentionMenu}
+          showMenu={showSlashMenu || (showMentionMenu && totalMentionItems > 0)}
           onMenuNavigate={handleMenuNavigate}
           onMenuSelect={handleMenuSelect}
           onFilesPasted={handleFilesSelected}
