@@ -257,6 +257,8 @@ export const EN_MESSAGES = {
   窗格标签: 'Pane tabs',
   '点击 + 在此栏打开标签': 'Click + to open a tab in this column',
   '关闭 {title}': 'Close {title}',
+  '关闭其他': 'Close Others',
+  '全部关闭': 'Close All',
   插件标签: 'Plugin tabs',
   已打开的标签: 'Open tabs',
   打开插件: 'Open plugin',

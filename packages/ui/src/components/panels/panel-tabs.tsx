@@ -6,8 +6,9 @@ import {
   useRef,
   useState,
   type DragEvent as ReactDragEvent,
+  type MouseEvent as ReactMouseEvent,
 } from 'react';
-import { Check, Plus, Search, SquareSplitHorizontal, X } from 'lucide-react';
+import { Check, Plus, Search, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { isOsFileDrag, useOsFileDropTarget, type OsFileDropHandlers } from '@/lib/os-drop';
 import { openDroppedPaths } from '@/lib/open-dropped';
@@ -27,6 +28,13 @@ import { RailIcon } from './panel-rail';
 import { installedPanels } from './panel-order';
 import { NO_DRAG } from '@/components/layout/title-bar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 
 /**
  * Bring `key`'s pill into the strip's visible span, horizontally only.
@@ -52,6 +60,88 @@ function scrollTabIntoView(scroller: HTMLElement | null, key: string | null | un
 }
 
 /**
+ * An open tab context menu, anchored at the pointer. `groupId` is set in
+ * split mode, where Close Others / Close All act on the tab's own group.
+ */
+interface TabMenuState {
+  tabKey: string;
+  groupId?: string;
+  x: number;
+  y: number;
+}
+
+/** Close tabs one at a time, stopping when a close is declined (unsaved). */
+async function closeTabsSequentially(
+  requestCloseTab: (region: PanelRegion, key: string) => Promise<boolean>,
+  region: PanelRegion,
+  keys: readonly string[],
+): Promise<void> {
+  for (const key of keys) {
+    const closed = await requestCloseTab(region, key);
+    if (!closed) break;
+  }
+}
+
+/**
+ * The tab context menu (Close / Close Others / Close All). Its trigger is a
+ * 1px point at the pointer so the menu opens where the tab was right-clicked.
+ */
+function TabContextMenu({
+  menu,
+  onClose,
+  onCloseTab,
+  onCloseOthers,
+  onCloseAll,
+  onSplit,
+}: {
+  menu: TabMenuState | null;
+  onClose: () => void;
+  onCloseTab: () => void;
+  onCloseOthers: () => void;
+  onCloseAll: () => void;
+  onSplit?: () => void;
+}) {
+  const { t } = useI18n();
+  // Keep the last anchor after closing: the trigger must not jump to (0, 0)
+  // while Radix plays the exit animation, or the menu flashes in the corner.
+  const anchor = useRef({ x: 0, y: 0 });
+  if (menu) anchor.current = { x: menu.x, y: menu.y };
+  return (
+    <DropdownMenu
+      open={!!menu}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DropdownMenuTrigger asChild>
+        <span
+          aria-hidden
+          className="pointer-events-none fixed h-px w-px"
+          style={{ left: anchor.current.x, top: anchor.current.y }}
+        />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        side="bottom"
+        sideOffset={2}
+        className="min-w-[10rem]"
+        data-tab-menu
+      >
+        <DropdownMenuItem onSelect={onCloseTab}>{t('关闭')}</DropdownMenuItem>
+        <DropdownMenuItem onSelect={onCloseOthers}>{t('关闭其他')}</DropdownMenuItem>
+        <DropdownMenuItem onSelect={onCloseAll}>{t('全部关闭')}</DropdownMenuItem>
+        {onSplit && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={onSplit}>{t('向右拆分')}</DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/**
  * The tab strip for the right column, in the header band (the title bar).
  *
  * Single view: one flat strip. Split view: the strip is partitioned into
@@ -59,13 +149,15 @@ function scrollTabIntoView(scroller: HTMLElement | null, key: string | null | un
  * use, so every bar sits above its column and the body's splitters continue
  * straight up through the band.
  *
- * Every tab has a split button (shown on hover; always visible on the active
+ * Every tab has a close button (shown on hover; always visible on the active
  * tab) and every bar has a `+` that opens the plugin picker for that group.
  * The `+` trails the last tab, starts at the far left when the bar is empty,
  * and only pins to the right edge once the tabs no longer fit and the strip
  * scrolls under it.
- * There is deliberately no context menu: a popup would either be covered by
- * the native view or force the pane to be hidden.
+ * Right-clicking a tab opens its context menu (Close / Close Others / Close
+ * All / Split Right), like an editor's tab bar. The panes are frozen first,
+ * so the menu floats over a snapshot instead of being covered by the native
+ * views.
  */
 export function PanelTabs({ region = 'right' }: { region?: PanelRegion }) {
   const { t } = useI18n();
@@ -82,6 +174,7 @@ export function PanelTabs({ region = 'right' }: { region?: PanelRegion }) {
   const setFocused = usePanelStore((s) => s.setFocused);
   const setTabOrder = usePanelStore((s) => s.setTabOrder);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [tabMenu, setTabMenu] = useState<TabMenuState | null>(null);
   // The plugin center lives in the right region, so it has no rail button to
   // carry a badge. The picker trigger is the always-visible affordance that
   // opens it — the mark goes there.
@@ -222,6 +315,26 @@ export function PanelTabs({ region = 'right' }: { region?: PanelRegion }) {
     clearFreeze();
   };
 
+  // Right-click menu: freeze the visible pane(s) first, then open at the
+  // pointer. Same freeze/clear pair as the picker.
+  const openTabMenu = async (tabKey: string, x: number, y: number) => {
+    const seq = ++openSeq.current;
+    await freezeForTabs([activeId]);
+    if (seq !== openSeq.current) return;
+    setTabMenu({ tabKey, x, y });
+  };
+  const closeTabMenu = () => {
+    openSeq.current++;
+    setTabMenu(null);
+    clearFreeze();
+  };
+  const runTabMenu = (pick: (menu: TabMenuState) => string[]) => {
+    const menu = tabMenu;
+    if (!menu) return;
+    closeTabMenu();
+    void closeTabsSequentially(requestCloseTab, region, pick(menu));
+  };
+
   const picker = (
     <Popover
       open={pickerOpen}
@@ -265,6 +378,7 @@ export function PanelTabs({ region = 'right' }: { region?: PanelRegion }) {
   }
 
   return (
+    <>
     <div
       className={cn(
         'flex h-full w-full min-w-0 select-none items-center gap-1 rounded-md px-1.5 transition-colors',
@@ -311,7 +425,12 @@ export function PanelTabs({ region = 'right' }: { region?: PanelRegion }) {
                   pending={runtime[panel.id]?.pending}
                   onClick={() => setFocused(region, key)}
                   onClose={() => void requestCloseTab(region, key)}
-                  onSplit={() => splitTab(region, key)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    void openTabMenu(key, e.clientX || rect.left, e.clientY || rect.bottom);
+                  }}
                   onDragStart={(e) => {
                     setDragId(key);
                     e.dataTransfer.effectAllowed = 'move';
@@ -346,6 +465,25 @@ export function PanelTabs({ region = 'right' }: { region?: PanelRegion }) {
         {picker}
       </div>
     </div>
+    <TabContextMenu
+      menu={tabMenu}
+      onClose={closeTabMenu}
+      onCloseTab={() => runTabMenu((menu) => [menu.tabKey])}
+      onCloseOthers={() =>
+        runTabMenu((menu) => tabs.filter((t) => t.key !== menu.tabKey).map((t) => t.key))
+      }
+      onCloseAll={() => runTabMenu(() => tabs.map((t) => t.key))}
+      onSplit={
+        region === 'right'
+          ? () => {
+              const key = tabMenu?.tabKey;
+              closeTabMenu();
+              if (key) splitTab(region, key);
+            }
+          : undefined
+      }
+    />
+    </>
   );
 }
 
@@ -390,6 +528,7 @@ function SplitTabHeader({
   const addTabToGroup = usePanelStore((s) => s.addTabToGroup);
   const moveTabBetweenGroups = usePanelStore((s) => s.moveTabBetweenGroups);
   const [pickerGroup, setPickerGroup] = useState<string | null>(null);
+  const [tabMenu, setTabMenu] = useState<TabMenuState | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const openSeq = useRef(0);
@@ -410,6 +549,25 @@ function SplitTabHeader({
     clearFreeze();
   };
 
+  const openTabMenu = async (tabKey: string, groupId: string, x: number, y: number) => {
+    const seq = ++openSeq.current;
+    await freezeForTabs(groups.map((g) => g.active ?? g.tabs[0]));
+    if (seq !== openSeq.current) return;
+    setTabMenu({ tabKey, groupId, x, y });
+  };
+  const closeTabMenu = () => {
+    openSeq.current++;
+    setTabMenu(null);
+    clearFreeze();
+  };
+  const runTabMenu = (pick: (menu: TabMenuState, group?: EditorGroup) => string[]) => {
+    const menu = tabMenu;
+    if (!menu) return;
+    const group = menu.groupId ? groups.find((g) => g.id === menu.groupId) : undefined;
+    closeTabMenu();
+    void closeTabsSequentially(requestCloseTab, region, pick(menu, group));
+  };
+
   useEffect(
     () => () => {
       openSeq.current++;
@@ -425,6 +583,7 @@ function SplitTabHeader({
   }, [activeId, openIds]);
 
   return (
+    <>
     <div
       className={cn(
         'flex h-full w-full min-w-0 select-none items-stretch transition-colors',
@@ -516,7 +675,17 @@ function SplitTabHeader({
                           pending={runtime[panel.id]?.pending}
                           onClick={() => setFocused(region, key)}
                           onClose={() => void requestCloseTab(region, key)}
-                          onSplit={() => splitTab(region, key)}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            void openTabMenu(
+                              key,
+                              group.id,
+                              e.clientX || rect.left,
+                              e.clientY || rect.bottom,
+                            );
+                          }}
                           onDragStart={(e) => {
                             setDragId(key);
                             e.dataTransfer.effectAllowed = 'move';
@@ -589,6 +758,25 @@ function SplitTabHeader({
         );
       })}
     </div>
+    <TabContextMenu
+      menu={tabMenu}
+      onClose={closeTabMenu}
+      onCloseTab={() => runTabMenu((menu) => [menu.tabKey])}
+      onCloseOthers={() =>
+        runTabMenu((menu, group) => (group?.tabs ?? []).filter((key) => key !== menu.tabKey))
+      }
+      onCloseAll={() => runTabMenu((_, group) => group?.tabs ?? [])}
+      onSplit={
+        region === 'right'
+          ? () => {
+              const key = tabMenu?.tabKey;
+              closeTabMenu();
+              if (key) splitTab(region, key);
+            }
+          : undefined
+      }
+    />
+    </>
   );
 }
 
@@ -596,9 +784,9 @@ function SplitTabHeader({
  * One tab pill, shared by the single strip and every split group's bar so the
  * two states cannot drift apart visually or in keyboard behaviour.
  *
- * Actions, left to right: split right (`⧉`), close (`×`). Both are hidden on
- * inactive tabs until hover; the active tab shows them at reduced opacity so
- * the actions are discoverable.
+ * The close (`×`) button is hidden on inactive tabs until hover; the active
+ * tab shows it at reduced opacity so the action is discoverable. Splitting
+ * right lives in the tab's context menu.
  */
 function TabPill({
   tabKey,
@@ -611,7 +799,7 @@ function TabPill({
   pending,
   onClick,
   onClose,
-  onSplit,
+  onContextMenu,
   onDragStart,
   onDragOver,
   onDragLeave,
@@ -630,7 +818,7 @@ function TabPill({
   pending?: boolean;
   onClick: () => void;
   onClose: () => void;
-  onSplit: () => void;
+  onContextMenu: (e: ReactMouseEvent<HTMLDivElement>) => void;
   onDragStart: (e: ReactDragEvent<HTMLDivElement>) => void;
   onDragOver: (e: ReactDragEvent<HTMLDivElement>) => void;
   onDragLeave?: () => void;
@@ -651,6 +839,7 @@ function TabPill({
       data-state={active ? 'active' : 'inactive'}
       draggable
       onClick={onClick}
+      onContextMenu={onContextMenu}
       onAuxClick={(e) => {
         if (e.button === 1) {
           e.preventDefault();
@@ -691,22 +880,6 @@ function TabPill({
       {pending && !badge && (
         <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-primary" />
       )}
-      <button
-        type="button"
-        aria-label={t('向右拆分')}
-        title={t('向右拆分')}
-        data-panel-tab-split={tabKey}
-        onClick={(e) => {
-          e.stopPropagation();
-          onSplit();
-        }}
-        className={cn(
-          'shrink-0 rounded-sm p-0.5 transition-opacity hover:bg-accent-foreground/15 focus-visible:opacity-100',
-          active ? 'opacity-70' : 'opacity-0 group-hover/tab:opacity-70',
-        )}
-      >
-        <SquareSplitHorizontal className="h-3.5 w-3.5" />
-      </button>
       <button
         type="button"
         aria-label={t('关闭 {title}', { title })}
