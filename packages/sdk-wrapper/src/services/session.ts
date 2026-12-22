@@ -22,6 +22,15 @@ export interface SessionService {
   updateTitle(id: string, title: string): Promise<Session>;
   getTree(id: string): Promise<SessionTreeResult>;
   /**
+   * The session file's raw JSONL, exactly as pi wrote it.
+   *
+   * Unlike `get`, this is lossless: abandoned branches, model/thinking
+   * changes, compaction entries and per-call timing/usage all stay in the
+   * text, and the diagnostics scripts (`scripts/diagnostics`) read the same
+   * format. Used by the sidebar's session export.
+   */
+  exportRaw(id: string): Promise<string>;
+  /**
    * Copy the conversation up to and including `throughEntryId` into a new,
    * independent session; the source is not modified.
    *

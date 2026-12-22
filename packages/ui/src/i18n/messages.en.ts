@@ -779,6 +779,11 @@ export const EN_MESSAGES = {
   '{count} 个会话': '{count} sessions',
   '切换到会话：{title}': 'Switch to session: {title}',
   '在新窗口打开': 'Open in new window',
+  导出: 'Export',
+  导出会话: 'Export conversation',
+  已导出: 'Exported',
+  '已导出到 {path}': 'Exported to {path}',
+  '导出失败：{message}': 'Export failed: {message}',
   '该会话已在另一个窗口打开': 'This conversation is already open in another window',
   '该会话已在另一个窗口打开，已切换到那个窗口':
     'This conversation is already open in another window — switched to it',

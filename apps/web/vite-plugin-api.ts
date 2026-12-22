@@ -255,6 +255,7 @@ async function handleRequest(server: ViteDevServer, method: string, params: any)
         }
         case 'updateTitle': return sessionService.updateTitle(params.id, params.title);
         case 'getTree': return sessionService.getTree(params.id);
+        case 'exportRaw': return sessionService.exportRaw(params.id);
         case 'fork':
           if (chatService.isSessionBusy?.(params.sourceId)) {
             throw new Error('当前对话正在运行，结束后再创建分支');

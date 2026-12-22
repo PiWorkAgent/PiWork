@@ -1206,6 +1206,11 @@ export function createRealSessionService(): SessionService {
       }
     },
 
+    async exportRaw(id: string): Promise<string> {
+      if (!existsSync(id)) throw new Error(`Session not found: ${id}`);
+      return readFileSync(id, 'utf8');
+    },
+
     async getTree(id: string): Promise<SessionTreeResult> {
       let sm: SessionManager;
       try {

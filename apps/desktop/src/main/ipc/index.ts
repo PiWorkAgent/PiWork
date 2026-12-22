@@ -390,6 +390,7 @@ async function handleSession(action: string, params: unknown): Promise<unknown> 
       return { ok: true };
     }
     case 'getTree': return sessionService.getTree(p.id as string);
+    case 'exportRaw': return sessionService.exportRaw(p.id as string);
     case 'fork': {
       const sourceId = p.sourceId as string;
       // The copy reads the source transcript; a run in flight would make the

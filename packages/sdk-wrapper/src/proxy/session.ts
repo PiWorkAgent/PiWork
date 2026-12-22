@@ -24,6 +24,9 @@ export function createProxySessionService(transport: Transport): SessionService 
     async getTree(id: string) {
       return transport.request('session.getTree', { id }) as ReturnType<SessionService['getTree']>;
     },
+    async exportRaw(id: string) {
+      return transport.request('session.exportRaw', { id }) as ReturnType<SessionService['exportRaw']>;
+    },
     async fork(sourceId: string, throughEntryId: string, title?: string) {
       return transport.request('session.fork', {
         sourceId,

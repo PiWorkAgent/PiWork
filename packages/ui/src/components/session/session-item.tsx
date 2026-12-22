@@ -1,4 +1,5 @@
-import { Hand, Loader2, MessageSquare, MoreHorizontal, SquareArrowOutUpRight, Trash2 } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Download, Hand, Loader2, MessageSquare, MoreHorizontal, SquareArrowOutUpRight, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -21,6 +22,8 @@ interface SessionItemProps {
   onDelete?: () => void;
   /** Desktop only: open this conversation in its own window. */
   onOpenInNewWindow?: () => void;
+  /** Export the conversation's original .jsonl file for developers. */
+  onExport?: () => void;
 }
 
 export function SessionItem({
@@ -29,6 +32,7 @@ export function SessionItem({
   onClick,
   onDelete,
   onOpenInNewWindow,
+  onExport,
 }: SessionItemProps) {
   const { t } = useI18n();
   // Background runs are visible in the list even while another conversation
@@ -44,6 +48,13 @@ export function SessionItem({
     Object.values(s.requests).some((request) => request.sessionId === session.id),
   );
   const waiting = waitingApproval || waitingAsk;
+  // Radix restores focus to the trigger when the menu closes, which makes the
+  // tooltip pop up even after the pointer has clicked elsewhere. Only allow
+  // the tooltip while the pointer is actually over the button and the menu is
+  // closed.
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  const pointerInside = useRef(false);
   return (
     <div
       role="button"
@@ -76,8 +87,13 @@ export function SessionItem({
           {session.messageCount}
         </span>
       )}
-      <DropdownMenu>
-        <Tooltip>
+      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+        <Tooltip
+          open={tooltipOpen && !menuOpen}
+          onOpenChange={(next) => {
+            setTooltipOpen(next && pointerInside.current && !menuOpen);
+          }}
+        >
           <TooltipTrigger asChild>
             <DropdownMenuTrigger asChild>
               <Button
@@ -85,6 +101,13 @@ export function SessionItem({
                 size="icon-sm"
                 className="h-6 w-6 opacity-0 group-hover:opacity-100"
                 onClick={(e) => e.stopPropagation()}
+                onPointerEnter={() => {
+                  pointerInside.current = true;
+                }}
+                onPointerLeave={() => {
+                  pointerInside.current = false;
+                  setTooltipOpen(false);
+                }}
                 aria-label={t('更多选项')}
               >
                 <MoreHorizontal className="h-3 w-3" />
@@ -98,6 +121,12 @@ export function SessionItem({
             <DropdownMenuItem onClick={() => onOpenInNewWindow()}>
               <SquareArrowOutUpRight className="mr-2 h-4 w-4" />
               {t('在新窗口打开')}
+            </DropdownMenuItem>
+          )}
+          {onExport && (
+            <DropdownMenuItem onClick={() => onExport()}>
+              <Download className="mr-2 h-4 w-4" />
+              {t('导出')}
             </DropdownMenuItem>
           )}
           <DropdownMenuItem

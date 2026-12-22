@@ -5,6 +5,7 @@ import { useSDK } from '@/hooks/use-sdk';
 import { useUIStore } from '@/stores/ui-store';
 import { activateSession, openSessionInNewWindow } from '@/lib/window-actions';
 import { hasDesktopWindowApi } from '@/lib/window-context';
+import { exportSession } from '@/lib/session-export-action';
 import { useI18n } from '@/i18n';
 import { SessionItem } from './session-item';
 import { SessionCreateButton } from './session-create-button';
@@ -87,6 +88,7 @@ export function SessionList() {
             isActive={session.id === activeSessionId}
             onClick={() => void activateSession(session.id)}
             onDelete={() => deleteSession.mutate(session.id)}
+            onExport={() => void exportSession(sdk, session)}
             onOpenInNewWindow={
               hasDesktopWindowApi() && activeWorkspaceId
                 ? () => void openSessionInNewWindow(session.id, activeWorkspaceId)
