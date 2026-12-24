@@ -22,13 +22,19 @@ function makeWebViews() {
   });
 }
 
-function fakeView() {
+function fakeView(opts = {}) {
   const sent = [];
+  const state = { reloads: 0 };
   return {
     sent,
+    state,
     view: {
       webContents: {
         isDestroyed: () => false,
+        isLoading: () => opts.loading === true,
+        reload: () => {
+          state.reloads += 1;
+        },
         send: (channel, payload) => sent.push({ channel, payload }),
       },
     },
@@ -68,4 +74,50 @@ test('delivers immediately once the view exists', () => {
   assert.equal(sent.length, 1);
   assert.equal(sent[0].channel, 'pi:plugin:panel-mounted');
   assert.deepEqual(sent[0].payload.params, { file: '/work/b.pdf' });
+});
+
+test('reloads a live tab that was mounted empty when open params arrive', () => {
+  const webViews = makeWebViews();
+  const slotId = 'com.pi.editor:editor:tab-1';
+  const { sent, state, view } = fakeView();
+  webViews.views.set(slotId, view);
+
+  // An editor opened from the panel picker: mounted with no file.
+  webViews.handlePanelMounted({ slotId, panelId: 'editor', tabId: 'tab-1', params: undefined });
+  assert.equal(state.reloads, 0);
+
+  // Opening a file reuses that tab with { file }. Its page booted against
+  // "no file" and never re-reads editor.state, so the view must reload and
+  // replay the new report.
+  webViews.handlePanelMounted({
+    slotId,
+    panelId: 'editor',
+    tabId: 'tab-1',
+    params: { file: '/work/README.md' },
+  });
+  assert.equal(state.reloads, 1);
+  assert.deepEqual(sent.at(-1).payload.params, { file: '/work/README.md' });
+});
+
+test('later param changes stay incremental (no reload)', () => {
+  const webViews = makeWebViews();
+  const slotId = 'com.pi.browser:browser:tab-2';
+  const { state, view } = fakeView();
+  webViews.views.set(slotId, view);
+
+  webViews.handlePanelMounted({ slotId, panelId: 'browser', tabId: 'tab-2', params: { url: 'https://a.test' } });
+  webViews.handlePanelMounted({ slotId, panelId: 'browser', tabId: 'tab-2', params: { url: 'https://b.test' } });
+  assert.equal(state.reloads, 0);
+});
+
+test('does not reload while the page is still loading (did-finish-load replays)', () => {
+  const webViews = makeWebViews();
+  const slotId = 'com.pi.editor:editor:tab-3';
+  const { state, view } = fakeView({ loading: true });
+  webViews.views.set(slotId, view);
+
+  webViews.handlePanelMounted({ slotId, panelId: 'editor', tabId: 'tab-3', params: undefined });
+  webViews.handlePanelMounted({ slotId, panelId: 'editor', tabId: 'tab-3', params: { file: '/work/a.ts' } });
+  assert.equal(state.reloads, 0);
+  assert.deepEqual(webViews.mounted.get(slotId).params, { file: '/work/a.ts' });
 });

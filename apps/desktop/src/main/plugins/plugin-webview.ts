@@ -47,6 +47,12 @@ function liveContents(view: WebContentsView): WebContents | null {
   }
 }
 
+/** Whether a mount report carries open params (a file, a URL, …). */
+function hasOpenParams(params: unknown): boolean {
+  if (!params || typeof params !== 'object') return false;
+  return Object.keys(params as Record<string, unknown>).length > 0;
+}
+
 /** The part of a mount/activation report a plugin page needs to restore. */
 interface PanelLifecyclePayload {
   panelId?: string;
@@ -182,6 +188,7 @@ export class PluginWebViews {
     // effects once; dev's StrictMode runs them twice, which masked the race.
     // `did-finish-load` replays this map, so the view created a moment later
     // still learns its params and renders.
+    const previous = this.mounted.get(slotId);
     this.mounted.set(slotId, payload);
 
     const view = this.views.get(slotId);
@@ -190,6 +197,24 @@ export class PluginWebViews {
       return { ok: true };
     }
     wc.send('pi:plugin:panel-mounted', payload);
+    // A tab created empty (the right column's panel picker, a split's blank
+    // tab) was mounted with no open params: its page booted against "nothing
+    // to show" and only re-reads that on load. The first open that fills it
+    // (a file in the editor, a URL in the browser) updates the backend via
+    // panel.mounted, but a page that keeps its own copy of the state (the
+    // editor's breadcrumb and banner) never sees it and stays on "no file".
+    // Reload on that empty → non-empty transition so the page boots against
+    // the real params; did-finish-load replays the report just stored above.
+    // Later param changes stay incremental (browser navigation, file switching).
+    if (previous && !hasOpenParams(previous.params) && hasOpenParams(payload.params)) {
+      if (wc.isLoading?.() !== true) {
+        try {
+          wc.reload?.();
+        } catch {
+          /* view went away between the lookup and the reload */
+        }
+      }
+    }
     return { ok: true };
   }
 
