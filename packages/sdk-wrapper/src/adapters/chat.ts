@@ -31,6 +31,16 @@ import { createModelHttpCaptureRecorder } from '../utils/http-capture.js';
 export const ACTIVE_BUILTIN_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
 
 /**
+ * How the model reaches tools that are not part of the coding core.
+ *
+ * Plugins and host automation tools are registered with `exposure: 'deferred'`:
+ * their schemas stay out of the prompt until the model calls `tool_search`.
+ * The core coding tools above and a few interaction tools (ask / todo / panels)
+ * remain direct.
+ */
+export const TOOL_SEARCH_TOOL_NAME = 'tool_search';
+
+/**
  * The filenames the SDK tries, in order, for a directory's context file.
  *
  * The first one that exists wins; the rest are not read. Mirrored here so the
@@ -213,10 +223,16 @@ export const HOST_PANELS_PROMPT =
  * `DefaultResourceLoader` returns an empty `getAppendSystemPrompt()`, which is
  * exactly how the reader first reported these segments as costing nothing.
  */
-/** The names the model will actually see, for prompt/context decisions. */
-function toolNamesOf(tools: unknown[]): Set<string> {
+/** Whether a custom tool's schema is declared to the model up front. */
+function isDirectExposure(exposure: unknown): boolean {
+  return exposure === undefined || exposure === 'direct' || exposure === 'model-only';
+}
+
+/** Names of the custom tools the model sees without discovery. */
+function directToolNamesOf(tools: unknown[]): Set<string> {
   const names = new Set<string>();
   for (const tool of tools) {
+    if (!isDirectExposure((tool as { exposure?: unknown } | null)?.exposure)) continue;
     const name = (tool as { name?: unknown } | null)?.name;
     if (typeof name === 'string') names.add(name);
   }
@@ -1104,29 +1120,32 @@ export function createRealChatService(
   // the same usage.
 
   /**
-   * Extensions to load for a workspace.
+   * Built-in extensions loaded for a workspace.
    *
-   * MCP is opt-in per workspace: with no enabled servers the app behaves
-   * exactly as before (no extension, no `tool_search`). When servers exist the
-   * SDK's own MCP extension owns the protocol, transports and tool lifecycle;
-   * `tool_search` is what makes `deferred` tools reachable for the model.
+   * `tool_search` is always loaded: it is how the model reaches tools that
+   * carry `exposure: 'deferred'` (every plugin tool, UI automation, the file
+   * map, …) and MCP tools. Without it those schemas would sit in the prompt
+   * from the first turn. The SDK's MCP extension is added only when this
+   * workspace has enabled servers; it owns the protocol, transports and tool
+   * lifecycle.
    */
-  function mcpExtensionFactories(workCwd: string): InlineExtension[] {
-    if (!options?.mcp?.enabled(workCwd)) return [];
-    return [
-      {
+  function builtinExtensionFactories(workCwd: string): InlineExtension[] {
+    const factories: InlineExtension[] = [];
+    if (options?.mcp?.enabled(workCwd)) {
+      factories.push({
         name: 'mcp',
         factory: createMcpExtension(options.mcp.extensionOptions()),
         builtin: true,
         replaceable: true,
-      },
-      {
-        name: 'tool-search',
-        factory: createToolSearchExtension(),
-        builtin: true,
-        replaceable: true,
-      },
-    ];
+      });
+    }
+    factories.push({
+      name: 'tool-search',
+      factory: createToolSearchExtension(),
+      builtin: true,
+      replaceable: true,
+    });
+    return factories;
   }
 
   function panelContextExtensionFactories(sessionKey: string, workCwd: string): InlineExtension[] {
@@ -1174,7 +1193,7 @@ export function createRealChatService(
       cwd: workCwd,
       agentDir: getAgentDir(),
       extensionFactories: [
-        ...mcpExtensionFactories(workCwd),
+        ...builtinExtensionFactories(workCwd),
         ...panelContextExtensionFactories(sessionKey ?? 'default', workCwd),
       ],
       appendSystemPromptOverride: buildAppendSystemPromptOverride(pluginDocs, toolNames, capabilities),
@@ -1282,28 +1301,27 @@ export function createRealChatService(
       sessionManager = SessionManager.create(workCwd);
     }
 
-    // One call, used twice: the tool list and the interaction paragraph that
-    // describes its two host tools must agree even when a switch turned one off.
+    // Custom tools whose schemas are declared up front (coding core and the
+    // interaction tools). Deferred tools (plugins, UI automation, the file map)
+    // stay registered for `tool_search` but are not shown until discovered.
     const customTools = options?.customToolsProvider?.() ?? [];
-    const toolNames = toolNamesOf(customTools);
-    for (const name of effectiveDisabled) toolNames.delete(name);
+    const directToolNames = directToolNamesOf(customTools);
+    for (const name of effectiveDisabled) directToolNames.delete(name);
 
-    // `tool_search` is how the model reaches deferred MCP tools. It is only
-    // added when this workspace has MCP servers, so an MCP-free workspace
-    // keeps exactly the same tool list as before.
-    if (options?.mcp?.enabled(workCwd)) {
-      toolNames.add(options.mcp.discoveryTool ?? 'tool_search');
-    }
+    // `tool_search` is how the model reaches deferred tools (plugins, UI
+    // automation, MCP servers). It is always offered, so hidden tools are never
+    // stranded; disabled via `excludeTools` like anything else.
+    const searchToolName = options?.mcp?.discoveryTool ?? TOOL_SEARCH_TOOL_NAME;
+    if (!effectiveDisabled.includes(searchToolName)) directToolNames.add(searchToolName);
 
-    // `tools` is an ALLOWLIST in the SDK, not just "which built-ins to switch
-    // on": `createAgentSession` turns it into `allowedToolNames`, and
-    // `_refreshToolRegistry` filters custom tools through the same set. Passing
-    // only the built-ins therefore silently dropped every plugin tool and every
-    // host tool (asktool / todotool / context audit) from the model's list —
-    // the agent reported "Tool browser_show not found" while the host's own
-    // aggregate still listed it. So: built-ins we want ON, plus every custom
-    // tool the providers contributed. Disabled names still come off via
-    // `excludeTools`, which is the denylist for both families.
+    // `tools` here is a list of `+name` modifiers, NOT an allowlist. Plain names
+    // become `allowedToolNames` in the SDK, which filters out every pi-extension
+    // tool the host did not name and overrides pi's `defaultTools` setting.
+    // Modifiers add our coding core on top of pi's configured defaults and keep
+    // the allowlist unset, so extension tools keep working and deferred custom
+    // tools stay registered (reachable by `tool_search`) without being declared
+    // to the model until discovered. Disabled tools still come off via
+    // `excludeTools`, which applies to every family.
     const { runtime } = await modelAccess();
     const { session } = await createAgentSession({
       cwd: workCwd,
@@ -1312,18 +1330,35 @@ export function createRealChatService(
       resourceLoader: await createResourceLoader(
         workCwd,
         skills,
-        toolNames,
+        directToolNames,
         effectiveCapabilities,
         key,
       ),
       settingsManager,         // share settings so shell path is respected
-      tools: [...ACTIVE_BUILTIN_TOOLS, ...toolNames],
+      tools: [
+        ...ACTIVE_BUILTIN_TOOLS.map((name) => `+${name}`),
+        `+${searchToolName}`,
+      ],
       customTools: customTools as never,
       // `createAgentSession` calls this denylist `excludeTools` (the lower
       // AgentSessionConfig names it `excludedToolNames`); it applies to
-      // built-ins and custom tools alike.
+      // built-ins, extension tools and custom tools alike.
       excludeTools: effectiveDisabled.length > 0 ? effectiveDisabled : undefined,
     });
+
+    // With `tools` as modifiers the SDK replays the tool loadout recorded in an
+    // existing transcript. Conversations created before tools became deferred
+    // recorded the full plugin list, which would bring those schemas back; drop
+    // any tool that is not meant to be declared now.
+    const exposureOf = new Map(session.getAllTools().map((tool) => [tool.name, tool.exposure]));
+    const activeNow = session.getActiveToolNames();
+    const hasDeferredActive = activeNow.some((name) => !isDirectExposure(exposureOf.get(name)));
+    if (hasDeferredActive) {
+      const declaredNow = [...new Set([...activeNow, ...ACTIVE_BUILTIN_TOOLS, ...directToolNames])].filter(
+        (name) => exposureOf.has(name) && isDirectExposure(exposureOf.get(name)),
+      );
+      session.setActiveToolsByName(declaredNow);
+    }
 
     // Bind raw HTTP capture for this pi session's model requests. The
     // ModelRuntime wrapper reads this map by options.sessionId.
@@ -1575,11 +1610,13 @@ export function createRealChatService(
     // loader reports none. Built through the same helper session creation uses,
     // so what this reports is what the model actually receives.
     const pluginDocsBlock = formatPluginDocsForPrompt(options?.pluginDocsProvider?.() ?? []);
-    const toolNames = toolNamesOf(options?.customToolsProvider?.() ?? []);
+    // Prompt blocks are added for the tools declared up front only: a deferred
+    // tool's instructions stay out of the standing prompt until it is loaded.
+    const directToolNames = directToolNamesOf(options?.customToolsProvider?.() ?? []);
     // The standing-context reader has no conversation in hand; it can only
     // subtract the global switches, not a per-conversation choice.
-    for (const name of options?.getGlobalDisabledTools?.() ?? []) toolNames.delete(name);
-    const interactionPrompt = buildInteractionPrompt(toolNames);
+    for (const name of options?.getGlobalDisabledTools?.() ?? []) directToolNames.delete(name);
+    const interactionPrompt = buildInteractionPrompt(directToolNames);
 
     // A live session for this workspace is the only source of the assembled
     // prompt: the SDK's buildSystemPrompt is not exported, so the built-in base
@@ -1604,7 +1641,7 @@ export function createRealChatService(
     const loader = new DefaultResourceLoader({
       cwd: resolvedWorkspace,
       agentDir: getAgentDir(),
-      appendSystemPromptOverride: buildAppendSystemPromptOverride(pluginDocsBlock, toolNames, capabilities),
+      appendSystemPromptOverride: buildAppendSystemPromptOverride(pluginDocsBlock, directToolNames, capabilities),
     });
     await loader.reload();
 

@@ -714,6 +714,11 @@ export class PluginSystem {
         tools.push({
           name: tool.name,
           label: tool.name,
+          // Plugin tools are discovered on demand: their schemas stay out of
+          // the prompt until the model calls `tool_search`. This is the rule
+          // for every plugin, installed or updated later, so new tools need no
+          // per-name registration here.
+          exposure: 'deferred',
           // Carried on the tool itself so anything reporting on the tool set —
           // the context-audit tool's per-plugin schema cost, most directly —
           // can attribute a tool to its plugin without re-deriving it from the

@@ -52,6 +52,7 @@ import { installToolContractGate } from '@main/tools/contracts';
 import { windows } from '@main/windows';
 import { WindowStateStore } from '@main/window-state';
 import { installApplicationMenu } from '@main/menu';
+import { applyLoginShellEnv } from '@main/shell-env';
 import { registerE2eBridge } from '@main/e2e/bridge';
 import type { ToolCatalogEntry } from '@pi/types';
 
@@ -208,6 +209,12 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
+    // Launched from Finder/Dock, the app inherits launchd's bare PATH and never
+    // reads the user's shell profile — the agent's bash tool would miss node /
+    // pnpm / Homebrew. Resolve the login shell once, before any service spawns
+    // a child process (timeout inside; failure keeps the inherited env).
+    await applyLoginShellEnv();
+
     // A dev run has no app bundle, so the Dock shows Electron's own icon.
     // Packaged builds get theirs from the bundle — nothing to do there.
     if (!app.isPackaged) {

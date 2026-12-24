@@ -43,6 +43,7 @@ import {
   UI_MUTATING_ACTIONS,
 } from '@pi/types';
 import { formatAuditText } from '@pi/sdk-wrapper';
+import type { ToolExposure } from '@earendil-works/pi-coding-agent';
 import type { FileIndexService } from './file-index/index';
 import type { AskService } from './asks';
 import { takeToolSession } from './plugins/session-context';
@@ -74,6 +75,12 @@ export interface AgentCustomTool {
    * question card at once.
    */
   executionMode?: 'sequential' | 'parallel';
+  /**
+   * How the model reaches this tool. `'deferred'` keeps its schema out of the
+   * prompt until the model finds it with `tool_search`; omit for the default
+   * direct exposure.
+   */
+  exposure?: ToolExposure;
   execute: (
     toolCallId: string,
     params: Record<string, unknown>,
@@ -167,6 +174,7 @@ export function createHostAgentTools(deps: HostAgentToolDeps): AgentCustomTool[]
     {
       name: 'context_audit',
       label: 'context_audit',
+      exposure: 'deferred',
       description:
         "Report the agent's standing context — the instruction block sent on every request, before any conversation. " +
         'Returns each part (system prompt, prompt files, context files, plugin docs, skills, tool schemas) with its ' +
@@ -427,6 +435,7 @@ function createWorkspaceSearchTool(fileIndex: FileIndexService, deps: HostAgentT
   return {
     name: WORKSPACE_SEARCH_TOOL,
     label: WORKSPACE_SEARCH_TOOL,
+    exposure: 'deferred',
     readOnly: true,
     description:
       'Search the workspace file map by meaning or keyword. The map holds one line per file — its path, ' +
@@ -493,6 +502,7 @@ function createWorkspaceMapTool(fileIndex: FileIndexService, deps: HostAgentTool
   return {
     name: WORKSPACE_MAP_TOOL,
     label: WORKSPACE_MAP_TOOL,
+    exposure: 'deferred',
     readOnly: true,
     description:
       'List files in the workspace (or one directory) with a one-line description of each, without reading ' +
@@ -708,6 +718,7 @@ function createUiStateTool(deps: HostAgentToolDeps): AgentCustomTool {
   return {
     name: UI_STATE_TOOL,
     label: UI_STATE_TOOL,
+    exposure: 'deferred',
     readOnly: true,
     description:
       'Read what the desktop client currently shows: active workspace and conversation, which columns are open, ' +
@@ -755,6 +766,7 @@ function createUiControlTool(deps: HostAgentToolDeps): AgentCustomTool {
   return {
     name: UI_CONTROL_TOOL,
     label: UI_CONTROL_TOOL,
+    exposure: 'deferred',
     // Two UI commands in one batch would race each other's clicks; the renderer
     // drives one visible action sequence at a time.
     executionMode: 'sequential',
@@ -835,6 +847,7 @@ function createUiObserveTool(deps: HostAgentToolDeps): AgentCustomTool {
   return {
     name: UI_OBSERVE_TOOL,
     label: UI_OBSERVE_TOOL,
+    exposure: 'deferred',
     readOnly: true,
     description:
       'Read the UI as an accessibility tree: every button, tab, field, menu item and dialog with its role, ' +
@@ -915,6 +928,7 @@ function createUiActTool(deps: HostAgentToolDeps): AgentCustomTool {
   return {
     name: UI_ACT_TOOL,
     label: UI_ACT_TOOL,
+    exposure: 'deferred',
     executionMode: 'sequential',
     description:
       'Act on one element from ui_observe with real browser input: click, type, press a key, hover, or scroll. ' +
