@@ -15,6 +15,9 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { useUIStore } from '@/stores/ui-store';
 import { usePluginStore } from '@/stores/plugin-store';
+import { useNotificationStore } from '@/stores/notification-store';
+import { hasNotificationApi, previewTaskNotification } from '@/lib/task-notify';
+import { getHostChrome } from '@/components/layout';
 import { hasUsableEditorPlugin } from '@/lib/plugin-lifecycle';
 import { DOWNLOAD_SOURCE_LABELS, DOWNLOAD_SOURCE_QUERY_KEY } from '@/lib/download-source';
 import { downloadSourceApi, hasProxyApi, proxyApi } from '@/lib/network-client';
@@ -105,6 +108,9 @@ export function GeneralSettingsPage() {
   const setLanguage = useLanguageStore((s) => s.setLanguage);
   const compactMode = useUIStore((s) => s.compactMode);
   const setCompactMode = useUIStore((s) => s.setCompactMode);
+  const notifyPrefs = useNotificationStore();
+  const platform = getHostChrome().platform;
+  const notificationApi = hasNotificationApi();
   const installedPlugins = usePluginStore((s) => s.installed);
   const restoreDefaultPlugin = usePluginStore((s) => s.restoreDefaultPlugin);
   const [restoringPlugin, setRestoringPlugin] = useState(false);
@@ -168,6 +174,86 @@ export function GeneralSettingsPage() {
           />
         </Row>
 
+        <Row label={t('任务完成时提醒')} hint={t('回复正常结束时提醒。')}>
+          <Switch
+            checked={notifyPrefs.notifyOnComplete}
+            onCheckedChange={(checked) => notifyPrefs.setPref('notifyOnComplete', checked)}
+            aria-label={t('任务完成时提醒')}
+          />
+        </Row>
+
+        <Row label={t('任务执行出错时提醒')} hint={t('执行失败或报错时提醒。')}>
+          <Switch
+            checked={notifyPrefs.notifyOnError}
+            onCheckedChange={(checked) => notifyPrefs.setPref('notifyOnError', checked)}
+            aria-label={t('任务执行出错时提醒')}
+          />
+        </Row>
+
+        <Row label={t('提示音')} hint={t('完成和出错使用不同的提示音，各平台一致。')}>
+          <Switch
+            checked={notifyPrefs.sound}
+            onCheckedChange={(checked) => notifyPrefs.setPref('sound', checked)}
+            aria-label={t('提示音')}
+          />
+        </Row>
+
+        {notificationApi && (
+          <>
+            <Row label={t('系统通知')} hint={t('使用系统通知中心弹出提醒；点击可回到对应会话。')}>
+              <Switch
+                checked={notifyPrefs.systemNotification}
+                onCheckedChange={(checked) => notifyPrefs.setPref('systemNotification', checked)}
+                aria-label={t('系统通知')}
+              />
+            </Row>
+
+            <Row
+              label={t('闪动任务栏 / Dock 图标')}
+              hint={t('窗口在后台时，用任务栏闪烁或 Dock 弹跳吸引注意。')}
+            >
+              <Switch
+                checked={notifyPrefs.attention}
+                onCheckedChange={(checked) => notifyPrefs.setPref('attention', checked)}
+                aria-label={t('闪动任务栏 / Dock 图标')}
+              />
+            </Row>
+          </>
+        )}
+
+        <Row
+          label={t('仅当 PiWork 不在前台时提醒')}
+          hint={t('关闭后，你在 PiWork 窗口里操作时也会响铃并弹系统通知。')}
+        >
+          <Switch
+            checked={notifyPrefs.onlyWhenUnfocused}
+            onCheckedChange={(checked) => notifyPrefs.setPref('onlyWhenUnfocused', checked)}
+            aria-label={t('仅当 PiWork 不在前台时提醒')}
+          />
+        </Row>
+
+        <Row label={t('测试提醒')} hint={t('发一条测试提醒，确认声音和通知正常。')}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 px-2 text-xs"
+            onClick={() => previewTaskNotification()}
+          >
+            {t('测试提醒')}
+          </Button>
+        </Row>
+
+        {notificationApi && (
+          <p className="py-2 text-[0.6875rem] leading-relaxed text-muted-foreground/70">
+            {platform === 'darwin'
+              ? t('macOS 首次使用时，请在「系统设置 → 通知」中允许 PiWork。')
+              : platform === 'linux'
+                ? t('Linux 需要桌面通知服务（GNOME、KDE 默认自带）；没有时仍会显示应用内提示并播放提示音。')
+                : t('Windows 请使用安装版；开发模式直接运行时可能不显示系统通知。')}
+          </p>
+        )}
+
         {!editorPluginReady && (
           <Row
             label={t('编辑器插件')}
@@ -198,7 +284,7 @@ export function GeneralSettingsPage() {
       </div>
 
       <p className="pb-4 pt-2 text-[0.6875rem] text-muted-foreground/70">
-        {t('外观、语言、字号和网络设置保存在本机。')}
+        {t('外观、语言、字号、通知和网络设置保存在本机。')}
       </p>
     </div>
   );

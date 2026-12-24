@@ -1120,6 +1120,44 @@ export const EN_MESSAGES = {
   // ---- Agent Developer Tools ----
   开发者工具: 'Developer Tools',
   // ---- END ----
+  // ---- Task notifications ----
+  任务完成时提醒: 'Notify when a task finishes',
+  '回复正常结束时提醒。': 'Remind when a reply completes normally.',
+  任务执行出错时提醒: 'Notify when a task fails',
+  '执行失败或报错时提醒。': 'Remind when a run fails or reports an error.',
+  提示音: 'Sound',
+  '完成和出错使用不同的提示音，各平台一致。':
+    'Different sounds for completion and errors, consistent on every platform.',
+  系统通知: 'System notification',
+  '使用系统通知中心弹出提醒；点击可回到对应会话。':
+    'Show a reminder in the system notification center; click it to return to the conversation.',
+  '闪动任务栏 / Dock 图标': 'Flash taskbar / Dock icon',
+  '窗口在后台时，用任务栏闪烁或 Dock 弹跳吸引注意。':
+    'When PiWork is in the background, flash the taskbar (Windows/Linux) or bounce the Dock icon (macOS).',
+  '仅当 PiWork 不在前台时提醒': 'Only remind when PiWork is not in front',
+  '关闭后，你在 PiWork 窗口里操作时也会响铃并弹系统通知。':
+    'When off, PiWork also plays the sound and shows a system notification while its window is focused.',
+  测试提醒: 'Test reminder',
+  '发一条测试提醒，确认声音和通知正常。':
+    'Send a test reminder to check that sound and notifications work.',
+  'macOS 首次使用时，请在「系统设置 → 通知」中允许 PiWork。':
+    'On macOS, allow PiWork in System Settings → Notifications the first time.',
+  'Linux 需要桌面通知服务（GNOME、KDE 默认自带）；没有时仍会显示应用内提示并播放提示音。':
+    'Linux needs a desktop notification service (included in GNOME and KDE); without one, the in-app notice and sound still work.',
+  'Windows 请使用安装版；开发模式直接运行时可能不显示系统通知。':
+    'On Windows use the installed build; running in development mode may not show system notifications.',
+  '外观、语言、字号、通知和网络设置保存在本机。':
+    'Appearance, language, font size, notifications and network settings are saved on this device.',
+  任务已完成: 'Task completed',
+  '“{title}”已完成': '“{title}” finished',
+  任务执行出错: 'Task failed',
+  '“{title}”执行出错': '“{title}” failed',
+  '“{title}”执行出错：{detail}': '“{title}” failed: {detail}',
+  '后台会话已完成：{title}': 'A background session finished: {title}',
+  '后台会话执行出错：{title}': 'A background session failed: {title}',
+  后台会话执行出错: 'A background session failed',
+  测试会话: 'Test conversation',
+  // ---- END ----
 } as const;
 
 export type MessageKey = keyof typeof EN_MESSAGES;

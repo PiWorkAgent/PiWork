@@ -4,6 +4,7 @@ import { installCrashReporting } from '@main/crash-reporting';
 import { hostGit, hostSessionMessages, hostWorkspaceDiff, registerIpcHandlers } from '@main/ipc/index';
 import { registerNativeIpcHandlers } from '@main/ipc/native';
 import { registerWindowIpcHandlers } from '@main/ipc/windows';
+import { registerNotificationIpc } from '@main/ipc/notifications';
 import { SettingsManager, ModelRegistry, ModelRuntime, getAgentDir } from '@earendil-works/pi-coding-agent';
 import { createRealWorkspaceService, setSharedModelRuntime } from '@pi/sdk-wrapper/adapters';
 import type { RunSettledInfo } from '@pi/sdk-wrapper/adapters';
@@ -152,6 +153,9 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion,IntensiveWakeUpThrottling');
+// Task reminders chime when a run finishes in the background — not a user
+// gesture, so the AudioContext must be allowed to start on its own.
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 // Every process needs the browser's UA, not just the tab: cross-site iframes
 // take theirs from this app-wide fallback, so without it Cloudflare's challenge
@@ -314,6 +318,7 @@ if (!gotLock) {
     // would otherwise hit "No handler registered" on its first invoke.
     registerNativeIpcHandlers(windows);
     registerWindowIpcHandlers(windows);
+    registerNotificationIpc(windows);
     registerLiveSlotIpcHandlers({
       forSender: (wc) => windows.byWebContents(wc)?.liveSlots,
     });

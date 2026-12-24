@@ -161,6 +161,24 @@ export interface ElectronAPI {
     getVersion: () => Promise<string>;
   };
 
+  // ── Notifications ──
+  // Task-outcome reminders. The renderer decides which channels fire and plays
+  // the chime itself; main shows the OS notification and routes its click back
+  // to the window and conversation that finished.
+  notification: {
+    task: (payload: {
+      kind?: 'complete' | 'error';
+      title?: string;
+      body?: string;
+      sessionId?: string | null;
+      workspaceId?: string | null;
+      system?: boolean;
+      attention?: boolean;
+    }) => Promise<{ ok: boolean; shown?: boolean; error?: string }>;
+    /** True when this window is focused (even if a native pane holds the focus). */
+    isWindowFocused: () => Promise<boolean>;
+  };
+
   // ── Voice ──
   // Provider config stays in main (userData/voice.json) and outbound requests
   // are made there; the renderer only records audio and plays the result.
@@ -385,6 +403,11 @@ const electronAPI: ElectronAPI = {
   app: {
     getPath: (name) => ipcRenderer.invoke('pi:app:getPath', name),
     getVersion: () => ipcRenderer.invoke('pi:app:getVersion'),
+  },
+
+  notification: {
+    task: (payload) => ipcRenderer.invoke('pi:notify:task', payload),
+    isWindowFocused: () => ipcRenderer.invoke('pi:notify:window-focused'),
   },
 
   voice: {

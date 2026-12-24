@@ -35,6 +35,7 @@ import { useI18n, type MessageKey } from '@/i18n';
 import { useCommandStore, type RegisteredCommand } from '@/stores/command-store';
 import { formatCommandOutputMarkdown, type CommandOutputSection } from '@/lib/command-output';
 import { toast } from '@/stores/toast-store';
+import { notifyTaskOutcome, sessionTitleOf } from '@/lib/task-notify';
 import { usePluginStore } from '@/stores/plugin-store';
 import { canResolveAttachment, isOsFileDrag, pathForFile, resolveAttachment } from '@/lib/os-drop';
 import type { Attachment, ContentBlock, Config, PluginMessageData, SavedAttachment, Skill, ThinkLevel } from '@pi/types';
@@ -65,6 +66,11 @@ const THINK_LABEL: Record<ThinkLevel, MessageKey> = {
 interface SendVariables {
   content: string;
   sessionId: string;
+  /**
+   * Workspace the conversation lives in, captured at send time: a completion
+   * reminder may be clicked after the window switched to another workspace.
+   */
+  workspaceId?: string;
   attachments: Attachment[];
   /** Per-message skill references (the composer chips), captured at send time. */
   skills: Skill[];
@@ -589,6 +595,7 @@ export function Composer() {
         sendMutation.mutate({
           content,
           sessionId: activeSessionId,
+          workspaceId: useUIStore.getState().activeWorkspaceId ?? undefined,
           attachments: state.triggerAttachments,
           skills: [],
           ...(pluginMessage ? { pluginMessage } : {}),
@@ -1113,11 +1120,16 @@ export function Composer() {
         }
       })();
 
-      // A run that finished while you were looking elsewhere should announce
-      // itself; the session list's spinner disappears at the same moment. A
-      // handled command is muted output, not a finished reply.
-      if (!handled && sessionId !== useUIStore.getState().activeSessionId) {
-        toast(t('后台会话已完成'));
+      // A finished run should announce itself — in-app always, plus sound /
+      // system notification when PiWork is in the background. A handled
+      // command is muted output, not a finished reply.
+      if (!handled) {
+        notifyTaskOutcome({
+          kind: 'complete',
+          sessionId,
+          workspaceId: variables.workspaceId,
+          sessionTitle: sessionTitleOf(queryClient, sessionId),
+        });
       }
 
       queryClient.invalidateQueries({ queryKey: ['files'] });
@@ -1164,7 +1176,16 @@ export function Composer() {
           error: error.name === 'AbortError' ? null : error.message || t('发送失败'),
         });
       }
+      // A user stop is not a failure: no reminder for an aborted run.
       if (error.name === 'AbortError' || !sessionId) return;
+
+      notifyTaskOutcome({
+        kind: 'error',
+        sessionId,
+        workspaceId: variables.workspaceId,
+        sessionTitle: sessionTitleOf(queryClient, sessionId),
+        detail: error.message || t('发送失败'),
+      });
 
       // Re-read the session rather than restoring the pre-send snapshot.
       //
@@ -1619,7 +1640,13 @@ export function Composer() {
     // another conversation cannot pick them up.
     setPendingSkills([]);
     pendingSkillsRef.current = [];
-    sendMutation.mutate({ content: value, sessionId: activeSessionId, attachments, skills });
+    sendMutation.mutate({
+      content: value,
+      sessionId: activeSessionId,
+      workspaceId: useUIStore.getState().activeWorkspaceId ?? undefined,
+      attachments,
+      skills,
+    });
     setValue('');
     clearAttachments();
   }, [value, activeSessionId, activePending, setValue, handleSlashCommand, sdk, queryClient, triggerScrollToBottom, pendingAttachments, appendCommandEcho, registeredCommands]);
@@ -1651,6 +1678,7 @@ export function Composer() {
         sendMutation.mutate({
           content: next,
           sessionId: currentSession,
+          workspaceId: useUIStore.getState().activeWorkspaceId ?? undefined,
           attachments: state.pendingAttachments,
           skills: [],
         });

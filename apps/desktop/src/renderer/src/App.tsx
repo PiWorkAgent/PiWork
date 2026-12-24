@@ -34,6 +34,7 @@ import {
   useI18n,
   TOOLTIP_DISMISS_EVENT,
   installUiCommandBridge,
+  activateSession,
 } from '@pi/ui';
 import { AppShell } from '@pi/ui';
 import { LayoutToggles, PanelTabs } from '@pi/ui';
@@ -449,6 +450,30 @@ function AppContent() {
           .getState()
           .setTriggerSend(text, p?.pluginMessage as PluginMessageData | undefined);
       }
+    });
+  }, []);
+
+  // A task reminder's system notification was clicked: main focused this
+  // window and named the conversation that finished. Switch through the same
+  // claim protocol as clicking it in the sidebar (another window may own it).
+  useEffect(() => {
+    const api = (window as unknown as {
+      electronAPI?: { on?: (channel: string, cb: (payload: unknown) => void) => void };
+    }).electronAPI;
+    if (!api?.on) return;
+    api.on('pi:window:show-session', (payload) => {
+      const p = payload as { sessionId?: string; workspaceId?: string | null } | undefined;
+      const sessionId = p?.sessionId;
+      if (!sessionId) return;
+      void activateSession(sessionId).then((ok) => {
+        if (!ok) return;
+        const ui = useUIStore.getState();
+        // The user may have moved this window to another workspace while the
+        // run was going; bring the conversation's workspace back too.
+        if (p?.workspaceId && p.workspaceId !== ui.activeWorkspaceId) {
+          ui.setActiveWorkspaceAndSession(p.workspaceId, sessionId);
+        }
+      });
     });
   }, []);
 
