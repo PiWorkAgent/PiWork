@@ -1117,6 +1117,8 @@ export const EN_MESSAGES = {
   就绪: 'Ready',
   出错: 'Error',
   未开始: 'Not started',
+  // ---- Agent Developer Tools ----
+  开发者工具: 'Developer Tools',
   // ---- END ----
 } as const;
 

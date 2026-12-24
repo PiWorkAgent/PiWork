@@ -23,7 +23,18 @@ export { AuthInteractionBridge } from '../utils/auth-bridge.js';
 export type { BridgePrompt, AuthEventSink } from '../utils/auth-bridge.js';
 export type { RealAuthServiceOptions } from './auth.js';
 
-export type { PluginDoc, RealChatServiceOptions, McpChatOptions, RunSettledInfo } from './chat.js';
+export type {
+  PluginDoc,
+  RealChatServiceOptions,
+  McpChatOptions,
+  RunSettledInfo,
+  PromptSubmittedInfo,
+  CapturedContextSnapshot,
+  SessionEventInfo,
+  ModelRequestStartInfo,
+} from './chat.js';
+export { createModelHttpCaptureRecorder, redactHeaders, redactUrl } from '../utils/http-capture.js';
+export type { ModelHttpCaptureRecorder } from '../utils/http-capture.js';
 export { formatPluginDocsForPrompt } from './chat.js';
 
 // Model runtime plumbing (pi 1.x): the host creates one runtime at startup and

@@ -24,8 +24,6 @@
     "dev:desktop": "turbo run dev --filter=@pi/desktop",
     "dev:desktop:plugins": "node scripts/dev-plugin.mjs",
     "dev:desktop:raw": "turbo run dev --filter=@pi/desktop",
-    "diag:sessions": "node scripts/diagnostics/session-report.mjs",
-    "diag:sessions:all": "node scripts/diagnostics/session-report.mjs --all --limit 500",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",

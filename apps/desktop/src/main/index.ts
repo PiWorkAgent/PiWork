@@ -31,6 +31,8 @@ import { TodoService, registerTodoIpc } from '@main/todos';
 import { ToolSettingsService, registerToolSettingsIpc } from '@main/preferences/tools';
 import { PluginMessageSettingsService } from '@main/preferences/plugin-messages';
 import { StorageService, registerStorageIpc, applyStorageSettings } from '@main/storage';
+import { ObservabilityService } from '@main/observability/service';
+import { registerObservabilityIpc } from '@main/observability/ipc';
 import {
   DownloadSourceService,
   ProxyService,
@@ -379,6 +381,13 @@ if (!gotLock) {
     // itself was already applied at the top of this file, before startup.
     registerStorageIpc(new StorageService(app.getPath('userData')));
 
+    // Agent Developer Tools / Observability. Created before the chat service
+    // so the runtime hook can forward prompt/event boundaries from the start.
+    // Storage is local-only: <userData>/observability.
+    const observability = new ObservabilityService(join(app.getPath('userData'), 'observability'), aiClient);
+    await observability.init();
+    registerObservabilityIpc(observability);
+
     // MCP servers (设置 → MCP). The config is pi's own `mcp.json`, so the CLI
     // and the app share one list; which workspaces may run a project-scoped
     // file is PiWork's own decision and lives in userData.
@@ -561,6 +570,10 @@ if (!gotLock) {
           },
         }),
       },
+      onPromptSubmitted: (info) => observability.promptSubmitted(info),
+      onSessionEvent: (info) => observability.sessionEvent(info),
+      onModelRequestStart: (info) => observability.modelRequestStart(info),
+      onModelHttpCapture: (info) => observability.modelHttpCapture(info),
       onSessionCreated: (session, info) => {
         rememberSessionWorkspace(info.sessionKey, info.cwd);
         // Warm the file map for the workspace this conversation runs in. The
@@ -592,6 +605,7 @@ if (!gotLock) {
       // composition root — the chat service must stay plugin-agnostic, and the
       // IPC transport must not invent lifecycle semantics.
       onRunSettled: (info: RunSettledInfo) => {
+        observability.runSettled(info);
         // The agent may have written or deleted files. Rescan incrementally
         // so the next search sees them; the map is warm, so only changed
         // files are re-summarized.
@@ -847,6 +861,7 @@ if (!gotLock) {
           // processes (MCP stdio servers) on `session_shutdown`, and killing
           // the app without it leaves them orphaned.
           chatService.dispose?.() ?? Promise.resolve(),
+          observability.dispose().catch(() => undefined),
         ]),
         timeout,
       ])

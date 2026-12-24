@@ -26,8 +26,7 @@ export interface SessionService {
    *
    * Unlike `get`, this is lossless: abandoned branches, model/thinking
    * changes, compaction entries and per-call timing/usage all stay in the
-   * text, and the diagnostics scripts (`scripts/diagnostics`) read the same
-   * format. Used by the sidebar's session export.
+   * text. Used by the sidebar's session export.
    */
   exportRaw(id: string): Promise<string>;
   /**

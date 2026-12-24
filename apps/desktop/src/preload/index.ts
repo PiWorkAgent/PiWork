@@ -2,6 +2,24 @@ import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron';
 import type {
   BuiltinModelId,
   ImportFilesResult,
+  ObservabilityContextDiff,
+  ObservabilityContextSnapshotSummary,
+  ObservabilityEvaluation,
+  ObservabilityEvent,
+  ObservabilityEventQuery,
+  ObservabilityEventQueryResult,
+  ObservabilityLlmQueryResult,
+  ObservabilitySessionTrajectory,
+  ObservabilitySettings,
+  ObservabilitySpan,
+  ObservabilityToolQueryResult,
+  ObservabilityTrace,
+  ObservabilityTraceDetail,
+  ObservabilityTraceListResult,
+  ObservabilityTraceQuery,
+  ObservabilityUsageStats,
+  ContextSnapshot,
+  ToolExecution,
   SaveAttachmentInput,
   SavedAttachment,
   VoiceBuiltinModel,
@@ -170,6 +188,69 @@ export interface ElectronAPI {
     onModelProgress: (callback: (progress: VoiceModelProgress) => void) => () => void;
   };
 
+  // ── Agent Developer Tools / Observability ──
+  // Main owns the store; the renderer only gets whitelisted queries and
+  // coalesced push updates. No SQL, no file paths, no runtime mutation.
+  observability: {
+    getTraces: (query?: ObservabilityTraceQuery) => Promise<ObservabilityTraceListResult>;
+    getTraceDetail: (traceId: string) => Promise<ObservabilityTraceDetail | null>;
+    getTraceSpans: (traceId: string) => Promise<ObservabilitySpan[]>;
+    getTraceEvents: (traceId: string) => Promise<ObservabilityEvent[]>;
+    getContextSnapshots: (traceId: string) => Promise<ObservabilityContextSnapshotSummary[]>;
+    getContextSnapshotDetail: (snapshotId: string) => Promise<ContextSnapshot | null>;
+    getContextDiff: (input: {
+      traceId?: string;
+      fromSnapshotId?: string;
+      toSnapshotId: string;
+      sessionWide?: boolean;
+    }) => Promise<ObservabilityContextDiff | null>;
+    getToolExecutionDetail: (toolExecutionId: string) => Promise<ToolExecution | null>;
+    getUsageStats: (query?: {
+      sessionId?: string;
+      from?: number;
+      to?: number;
+    }) => Promise<ObservabilityUsageStats>;
+    getSessionTraces: (sessionId: string, limit?: number) => Promise<ObservabilityTrace[]>;
+    getSessionTrajectory: (
+      sessionId: string,
+      limit?: number,
+    ) => Promise<ObservabilitySessionTrajectory | null>;
+    searchEvents: (query?: ObservabilityEventQuery) => Promise<ObservabilityEventQueryResult>;
+    exportTrace: (traceId: string) => Promise<{ traceId: string; json: string | null }>;
+    clearTraceData: () => Promise<{ cleared: number }>;
+    evaluateTrace: (traceId: string) => Promise<{ trace: ObservabilityTrace; evaluation: ObservabilityEvaluation }>;
+    setTraceFeedback: (
+      traceId: string,
+      patch: { rating?: 'up' | 'down' | null; note?: string },
+    ) => Promise<{ trace: ObservabilityTrace; evaluation: ObservabilityEvaluation }>;
+    getSettings: () => Promise<ObservabilitySettings>;
+    updateSettings: (patch: Partial<ObservabilitySettings>) => Promise<ObservabilitySettings>;
+    getToolQuery: (query?: {
+      sessionId?: string;
+      from?: number;
+      to?: number;
+      search?: string;
+      limit?: number;
+    }) => Promise<ObservabilityToolQueryResult>;
+    getLlmQuery: (query?: {
+      sessionId?: string;
+      from?: number;
+      to?: number;
+      search?: string;
+      limit?: number;
+    }) => Promise<ObservabilityLlmQueryResult>;
+    onEvent: (callback: (event: ObservabilityEvent) => void) => () => void;
+    onTraceUpdated: (callback: (trace: ObservabilityTrace) => void) => () => void;
+    onSpanUpdated: (callback: (span: ObservabilitySpan) => void) => () => void;
+    onUsageUpdated: (
+      callback: (payload: {
+        traceId: string;
+        sessionId: string;
+        totals: Record<string, unknown>;
+      }) => void,
+    ) => () => void;
+  };
+
   // ── Plugin System ──
   // (exposed as a separate `window.pluginBridge` global — see bottom of file)
 }
@@ -199,6 +280,12 @@ const listenerWrappers = new Map<
   string,
   Map<(...args: unknown[]) => void, (event: unknown, ...args: unknown[]) => void>
 >();
+
+function subscribeChannel<T>(channel: string, callback: (payload: T) => void): () => void {
+  const listener = (_event: unknown, payload: T) => callback(payload);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
 
 const electronAPI: ElectronAPI = {
   windowId: readWindowId(),
@@ -324,6 +411,39 @@ const electronAPI: ElectronAPI = {
       ipcRenderer.on('pi:voice:model-progress', listener);
       return () => ipcRenderer.removeListener('pi:voice:model-progress', listener);
     },
+  },
+
+  observability: {
+    getTraces: (query) => ipcRenderer.invoke('pi:observability:get-traces', query ?? {}),
+    getTraceDetail: (traceId) => ipcRenderer.invoke('pi:observability:get-trace-detail', { traceId }),
+    getTraceSpans: (traceId) => ipcRenderer.invoke('pi:observability:get-trace-spans', { traceId }),
+    getTraceEvents: (traceId) => ipcRenderer.invoke('pi:observability:get-trace-events', { traceId }),
+    getContextSnapshots: (traceId) =>
+      ipcRenderer.invoke('pi:observability:get-context-snapshots', { traceId }),
+    getContextSnapshotDetail: (snapshotId) =>
+      ipcRenderer.invoke('pi:observability:get-context-snapshot-detail', { snapshotId }),
+    getContextDiff: (input) => ipcRenderer.invoke('pi:observability:get-context-diff', input),
+    getToolExecutionDetail: (toolExecutionId) =>
+      ipcRenderer.invoke('pi:observability:get-tool-execution-detail', { toolExecutionId }),
+    getUsageStats: (query) => ipcRenderer.invoke('pi:observability:get-usage-stats', query ?? {}),
+    getSessionTraces: (sessionId, limit) =>
+      ipcRenderer.invoke('pi:observability:get-session-traces', { sessionId, limit }),
+    getSessionTrajectory: (sessionId, limit) =>
+      ipcRenderer.invoke('pi:observability:get-session-trajectory', { sessionId, limit }),
+    searchEvents: (query) => ipcRenderer.invoke('pi:observability:search-events', query ?? {}),
+    exportTrace: (traceId) => ipcRenderer.invoke('pi:observability:export-trace', { traceId }),
+    clearTraceData: () => ipcRenderer.invoke('pi:observability:clear-trace-data'),
+    evaluateTrace: (traceId) => ipcRenderer.invoke('pi:observability:evaluate-trace', { traceId }),
+    setTraceFeedback: (traceId, patch) =>
+      ipcRenderer.invoke('pi:observability:set-trace-feedback', { traceId, ...patch }),
+    getSettings: () => ipcRenderer.invoke('pi:observability:get-settings'),
+    updateSettings: (patch) => ipcRenderer.invoke('pi:observability:update-settings', patch),
+    getToolQuery: (query) => ipcRenderer.invoke('pi:observability:get-tool-query', query ?? {}),
+    getLlmQuery: (query) => ipcRenderer.invoke('pi:observability:get-llm-query', query ?? {}),
+    onEvent: (callback) => subscribeChannel('pi:observability:event', callback),
+    onTraceUpdated: (callback) => subscribeChannel('pi:observability:trace-updated', callback),
+    onSpanUpdated: (callback) => subscribeChannel('pi:observability:span-updated', callback),
+    onUsageUpdated: (callback) => subscribeChannel('pi:observability:usage-updated', callback),
   },
 
 };

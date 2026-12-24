@@ -3,9 +3,7 @@
  *
  * The export saves the session's original `.jsonl` file byte-for-byte, not a
  * re-rendered transcript: developers get the same lossless journal pi writes
- * (every branch, model/thinking change, per-call timing and usage), and the
- * repo's diagnostics (`scripts/diagnostics/session-report.mjs`) can read it
- * as-is.
+ * (every branch, model/thinking change, per-call timing and usage).
  */
 
 import type { Session } from '@pi/types';

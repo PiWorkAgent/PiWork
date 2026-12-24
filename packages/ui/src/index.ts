@@ -89,6 +89,7 @@ export { PluginCenter } from './components/plugins/plugin-center';
 export { DeclarativeRenderer } from './components/plugins/declarative/declarative-renderer';
 export type { UiEventContext } from './components/plugins/declarative/declarative-renderer';
 export { PanelHost, PanelRail } from './components/panels/panel-host';
+export { DeveloperTools } from './components/devtools';
 export { PanelBody, PaneView } from './components/panels/panel-slot';
 export { PanelTabs } from './components/panels/panel-tabs';
 export { panelIcon } from './components/panels/panel-icons';

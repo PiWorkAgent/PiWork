@@ -11,6 +11,7 @@ const HOST_PANEL_TITLES: Record<string, MessageKey> = {
   'host:sessions': '会话',
   'host:files': '文件',
   'host:plugins': '插件中心',
+  'host:devtools': '开发者工具',
 };
 
 export function panelTitle(

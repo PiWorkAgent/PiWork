@@ -149,7 +149,6 @@ Web 端不加载插件：浏览器自动化、文档预览等能力需要桌面�
 | [PiWork-Plugin-Files](https://github.com/PiWorkAgent/PiWork-Plugin-Files) | 文件查看器 `com.pi.files` |
 | [PiWork-Plugin-Tasks](https://github.com/PiWorkAgent/PiWork-Plugin-Tasks) | 日程本 `com.pi.tasks` |
 | [PiWork-Plugin-Docs](https://github.com/PiWorkAgent/PiWork-Plugin-Docs) | 插件开发文档 `com.pi.devdocs`（开发指南也在这里） |
-| [PiWork-Plugin-Diagnostics](https://github.com/PiWorkAgent/PiWork-Plugin-Diagnostics) | 运行诊断 `com.pi.diagnostics` |
 | [PiWork-Registry](https://github.com/PiWorkAgent/PiWork-Registry) | 市场索引（官方 + 社区插件） |
 
 ### 插件中心
@@ -167,7 +166,6 @@ Web 端不加载插件：浏览器自动化、文档预览等能力需要桌面�
 | 浏览器自动化 `com.pi.browser` | [浏览器自动化演示](https://github.com/PiWorkAgent/PiWork-Plugin-Browser#piwork-中的浏览器自动化) |
 | 文件查看器 `com.pi.files` | [文档处理演示](https://github.com/PiWorkAgent/PiWork-Plugin-Files#piwork-中的文档处理) |
 | 日程本 `com.pi.tasks` | [日程本面板演示](https://github.com/PiWorkAgent/PiWork-Plugin-Tasks#piwork-中的日程本) |
-| 运行诊断 `com.pi.diagnostics` | [运行诊断面板演示](https://github.com/PiWorkAgent/PiWork-Plugin-Diagnostics#piwork-中的运行诊断) |
 | 插件开发文档 `com.pi.devdocs` | [插件开发文档面板演示](https://github.com/PiWorkAgent/PiWork-Plugin-Docs#piwork-中的文档面板) |
 
 客户端读的市场索引：
@@ -205,7 +203,6 @@ PI_DEV_PLUGINS=/path/to/PiWork-Plugin-Browser pnpm dev:desktop:plugins   # 在 P
 | `pnpm dev:desktop` | 启动 Electron 桌面应用（客户路径，读 `~/.pi/agent/plugins/`） |
 | `pnpm dev:desktop:plugins` | 加载插件 checkout（需设 `PI_DEV_PLUGINS=/path/to/PiWork-Plugin-*`） |
 | `pnpm dev:desktop:raw` | 客户路径的历史别名，等价于 `pnpm dev:desktop` |
-| `pnpm diag:sessions` | 生成会话诊断报告 |
 
 ### 构建与打包
 

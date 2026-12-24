@@ -144,7 +144,6 @@ The web app does not load plugins: browser automation, document previews, and si
 | [PiWork-Plugin-Files](https://github.com/PiWorkAgent/PiWork-Plugin-Files) | File Viewer `com.pi.files` |
 | [PiWork-Plugin-Tasks](https://github.com/PiWorkAgent/PiWork-Plugin-Tasks) | Planner `com.pi.tasks` |
 | [PiWork-Plugin-Docs](https://github.com/PiWorkAgent/PiWork-Plugin-Docs) | Plugin development docs `com.pi.devdocs` (the development guide lives here too) |
-| [PiWork-Plugin-Diagnostics](https://github.com/PiWorkAgent/PiWork-Plugin-Diagnostics) | Runtime diagnostics `com.pi.diagnostics` |
 | [PiWork-Registry](https://github.com/PiWorkAgent/PiWork-Registry) | Marketplace index (official + community plugins) |
 
 ### Plugin center
@@ -162,7 +161,6 @@ Plugin capabilities are not sidecar scripts — they live directly inside the wo
 | Browser automation `com.pi.browser` | [Browser automation demo](https://github.com/PiWorkAgent/PiWork-Plugin-Browser#browser-automation-in-piwork) |
 | File Viewer `com.pi.files` | [Document processing demo](https://github.com/PiWorkAgent/PiWork-Plugin-Files#document-processing-in-piwork) |
 | Planner `com.pi.tasks` | [Planner panel demo](https://github.com/PiWorkAgent/PiWork-Plugin-Tasks#the-planner-in-piwork) |
-| Runtime diagnostics `com.pi.diagnostics` | [Diagnostics panel demo](https://github.com/PiWorkAgent/PiWork-Plugin-Diagnostics#diagnostics-in-piwork) |
 | Plugin development docs `com.pi.devdocs` | [Docs panel demo](https://github.com/PiWorkAgent/PiWork-Plugin-Docs#the-docs-panel-in-piwork) |
 
 The marketplace index the client reads:
@@ -200,7 +198,6 @@ The plugin development spec (manifest fields, panel API, backend `ctx`, release 
 | `pnpm dev:desktop` | Start the Electron desktop app (customer path, reads `~/.pi/agent/plugins/`) |
 | `pnpm dev:desktop:plugins` | Load a plugin checkout (requires `PI_DEV_PLUGINS=/path/to/PiWork-Plugin-*`) |
 | `pnpm dev:desktop:raw` | Historical alias of the customer path, equivalent to `pnpm dev:desktop` |
-| `pnpm diag:sessions` | Generate a session diagnostics report |
 
 ### Build and packaging
 

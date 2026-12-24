@@ -21,6 +21,8 @@ import {
   LayoutTemplate,
   FileDiff,
   SquarePen,
+  Activity,
+  Workflow,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -67,6 +69,10 @@ const ICONS: Record<string, LucideIcon> = {
   review: FileDiff,
   edit: SquarePen,
   editor: SquarePen,
+  activity: Activity,
+  devtools: Activity,
+  trace: Workflow,
+  workflow: Workflow,
 };
 
 export function panelIcon(key: string | undefined): LucideIcon {

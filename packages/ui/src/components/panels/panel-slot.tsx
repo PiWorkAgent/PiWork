@@ -7,6 +7,7 @@ import { FileTree } from '@/components/file/file-tree';
 import { SessionList } from '@/components/session/session-list';
 import { ensureRelayInstalled } from '@/components/plugins/panel-relay';
 import { LiveSlot } from './live-slot';
+import { DeveloperTools } from '@/components/devtools';
 
 /**
  * Host panels ("the host is the zeroth contributor") — rendered through the
@@ -19,6 +20,7 @@ const HOST_COMPONENTS: Record<string, ComponentType<HostPanelProps>> = {
   'host:plugins': PluginCenter,
   'host:files': FileTree,
   'host:sessions': SessionList,
+  'host:devtools': DeveloperTools,
 };
 
 /**

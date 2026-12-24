@@ -2,7 +2,7 @@ import * as path from 'path';
 import { randomUUID } from 'node:crypto';
 import { statSync, readFileSync, existsSync } from 'node:fs';
 import type { ChatService, SendMessageParams, StreamChunk, SessionCommandInfo } from '../services/chat.js';
-import type { Message, AssistantMessage, ToolResultBlock, TokenUsage, AgentContextConfig, AgentContextReloadResult, AgentToolInfo, AppendSegmentInfo, ContextFileInfo, ContextFileScope, PromptFileInfo, GlobalContextFile, GlobalContextInfo, ModelCapabilities, PluginMessageData, PluginMessagePatch } from '@pi/types';
+import type { Message, AssistantMessage, ToolResultBlock, TokenUsage, AgentContextConfig, AgentContextReloadResult, AgentToolInfo, AppendSegmentInfo, ContextFileInfo, ContextFileScope, PromptFileInfo, GlobalContextFile, GlobalContextInfo, ModelCapabilities, PluginMessageData, PluginMessagePatch, ObservabilityHttpCapture } from '@pi/types';
 import { PLUGIN_MESSAGE_CUSTOM_TYPE, SESSION_LEAF_CUSTOM_TYPE } from '@pi/types';
 import { ASK_TOOL_NAME, PANELS_READ_TOOL_NAME, PANELS_TOOL_NAME, TODO_TOOL_NAME } from '@pi/types';
 import { createAgentSession, SessionManager, DefaultResourceLoader, getAgentDir, SettingsManager, formatSkillsForPrompt, createMcpExtension, createToolSearchExtension } from '@earendil-works/pi-coding-agent';
@@ -14,6 +14,7 @@ import { detectWrittenFiles } from '../utils/file-detection.js';
 import { pickToolResultDetails } from '../utils/tool-details.js';
 import { addTokenUsage, sdkUsageToTokenUsage } from '../utils/token-usage.js';
 import { migrateModelsConfig, modelCapabilitiesOf } from './config.js';
+import { createModelHttpCaptureRecorder } from '../utils/http-capture.js';
 
 /**
  * Built-in tools this app activates.
@@ -316,6 +317,72 @@ export interface RunSettledInfo {
   outcome: 'completed' | 'aborted' | 'error';
 }
 
+/**
+ * Where a user input entered the runtime. Lets the observability collector
+ * open a trace at the moment the prompt is submitted (not when the first
+ * model event arrives), and distinguish a new run from a steering/follow-up
+ * message queued into the active one.
+ */
+export interface PromptSubmittedInfo {
+  sessionKey: string;
+  piSessionId?: string;
+  cwd: string;
+  sessionFile?: string;
+  kind: 'prompt' | 'plugin' | 'steer' | 'followUp';
+  content: string;
+  imageCount: number;
+  timestamp: number;
+}
+
+/**
+ * Plain-data snapshot of the context the runtime is about to send. Captured
+ * from the live AgentSession at the start of an assistant message. This is
+ * the session's resolved context (what PiWork gave pi-ai), NOT the provider's
+ * final wire payload — callers must label it `pre-request`.
+ */
+export interface CapturedContextSnapshot {
+  provider?: string;
+  model?: string;
+  api?: string;
+  thinkingLevel?: string;
+  systemPrompt: string;
+  messages: unknown[];
+  tools: unknown[];
+  requestParameters: Record<string, unknown>;
+  modelCost?: Record<string, number>;
+  contextUsage?: { tokens?: number; contextWindow?: number; percent?: number };
+  estimatedTokenCount?: number;
+  sessionFile?: string;
+}
+
+/**
+ * One raw AgentSession event, forwarded to the observability adapter. The
+ * adapter is the only consumer: it maps these SDK-specific events onto the
+ * normalized observability event model. A throwing hook is contained and can
+ * never fail the agent run.
+ */
+export interface SessionEventInfo {
+  sessionKey: string;
+  piSessionId?: string;
+  cwd: string;
+  sessionFile?: string;
+  event: Record<string, unknown>;
+  timestamp: number;
+  snapshot?: CapturedContextSnapshot;
+}
+
+export interface ModelRequestStartInfo {
+  sessionKey: string;
+  piSessionId?: string;
+  cwd: string;
+  sessionFile?: string;
+  requestId: string;
+  provider?: string;
+  model?: string;
+  api?: string;
+  startedAt: number;
+}
+
 export interface RealChatServiceOptions {
   customToolsProvider?: () => unknown[];
   /** Enabled plugins' PLUGIN.md index. Read per session, so installs take effect without a restart. */
@@ -328,6 +395,17 @@ export interface RealChatServiceOptions {
    * ('default' when the caller had no session id yet).
    */
   onSessionCreated?: (session: AgentSession, info: { sessionKey: string; cwd: string }) => void;
+  /** Called immediately before a prompt/steer/follow-up is handed to the SDK. */
+  onPromptSubmitted?: (info: PromptSubmittedInfo) => void;
+  /**
+   * Called for every AgentSession event. The observability adapter subscribes
+   * here; a throwing hook is swallowed so monitoring can never break a run.
+   */
+  onSessionEvent?: (info: SessionEventInfo) => void;
+  /** Called before a logical model request is handed to ModelRuntime. */
+  onModelRequestStart?: (info: ModelRequestStartInfo) => void;
+  /** Called with captured raw HTTP request/response data for a model request. */
+  onModelHttpCapture?: (info: ObservabilityHttpCapture) => void;
   /**
    * Called once per run, after the SDK has settled it (success, error or
    * abort). This is the only layer that knows the fact; the host decides who
@@ -648,6 +726,251 @@ async function prepareTurn(
     : { content: turn.content, pluginMessage: turn.pluginMessage };
 }
 
+function safeSessionString(fn: () => string | undefined): string | undefined {
+  try {
+    return fn();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Read the session's resolved model context without mutating it. Called at
+ * assistant `message_start`, after pending user/tool messages were persisted
+ * and before the assistant response is appended: the message list is the
+ * input of this request. Provider-side transforms may still happen inside
+ * pi-ai, so observability labels the result `pre-request`, not `actual-request`.
+ */
+function captureContextSnapshot(session: AgentSession): CapturedContextSnapshot {
+  const model = session.model as
+    | {
+        provider?: string;
+        id?: string;
+        modelId?: string;
+        api?: string;
+        cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
+      }
+    | undefined;
+  let messages: unknown[] = [];
+  try {
+    messages = (session.sessionManager.buildSessionContext().messages ?? []) as unknown[];
+  } catch {
+    /* a damaged session still produces a valid (empty) snapshot */
+  }
+  let activeTools: string[] | undefined;
+  try {
+    activeTools = session.getActiveToolNames();
+  } catch {
+    /* best-effort: leave undefined so callers know the list is unavailable */
+  }
+  let tools: unknown[] = [];
+  try {
+    const activeNames = activeTools ? new Set(activeTools) : undefined;
+    tools = session
+      .getAllTools()
+      // getAllTools() is every configured tool; getActiveToolNames() is the
+      // subset actually declared to the model. Recording only the active set
+      // keeps the snapshot honest about what the request carried.
+      .filter((tool) => !activeNames || activeNames.has(tool.name))
+      .map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.parameters,
+        ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
+        ...(tool.exposure ? { exposure: tool.exposure } : {}),
+        ...(tool.sourceInfo ? { sourceInfo: tool.sourceInfo } : {}),
+      }));
+  } catch {
+    /* best-effort */
+  }
+  let contextUsage: { tokens?: number; contextWindow?: number; percent?: number } | undefined;
+  try {
+    const usage = session.getContextUsage();
+    if (usage) {
+      contextUsage = {
+        tokens: usage.tokens ?? undefined,
+        contextWindow: usage.contextWindow ?? undefined,
+        percent: usage.percent ?? undefined,
+      };
+    }
+  } catch {
+    /* best-effort */
+  }
+  let thinkingLevel: string | undefined;
+  try {
+    thinkingLevel = session.thinkingLevel;
+  } catch {
+    /* best-effort */
+  }
+  let systemPrompt = '';
+  try {
+    systemPrompt = session.systemPrompt ?? '';
+  } catch {
+    /* best-effort */
+  }
+  const serialized = (() => {
+    try {
+      return JSON.stringify(messages) ?? '';
+    } catch {
+      return '';
+    }
+  })();
+  const estimatedTokenCount =
+    typeof contextUsage?.tokens === 'number'
+      ? contextUsage.tokens
+      : Math.ceil(serialized.length / 4);
+  return {
+    provider: model?.provider,
+    model: model?.id ?? model?.modelId,
+    api: model?.api,
+    thinkingLevel,
+    systemPrompt,
+    messages,
+    tools,
+    requestParameters: {
+      provider: model?.provider ?? null,
+      model: model?.id ?? model?.modelId ?? null,
+      api: model?.api ?? null,
+      thinkingLevel: thinkingLevel ?? null,
+      activeTools: activeTools ?? null,
+    },
+    modelCost:
+      model?.cost && typeof model.cost === 'object'
+        ? {
+            input: Number(model.cost.input ?? 0),
+            output: Number(model.cost.output ?? 0),
+            cacheRead: Number(model.cost.cacheRead ?? 0),
+            cacheWrite: Number(model.cost.cacheWrite ?? 0),
+          }
+        : undefined,
+    contextUsage,
+    estimatedTokenCount,
+    sessionFile: safeSessionString(() => session.sessionManager.getSessionFile()),
+  };
+}
+
+export interface HttpCaptureBinding {
+  sessionKey: string;
+  cwd: string;
+  sessionFile?: string;
+  onModelRequestStart?: (info: ModelRequestStartInfo) => void;
+  onModelHttpCapture?: (info: ObservabilityHttpCapture) => void;
+}
+
+interface RuntimeHttpCaptureState {
+  bindings: Map<string, HttpCaptureBinding>;
+}
+
+const runtimeHttpCaptureStates = new WeakMap<object, RuntimeHttpCaptureState>();
+
+/**
+ * Patch ModelRuntime.streamSimple once so main-loop model requests can carry a
+ * capturing fetch. The AgentSession's own streamFunction stays untouched, so
+ * pi-coding-agent's runtime stream marker (auth/summarization behavior) keeps
+ * working. Capture failures are swallowed and never affect the request.
+ */
+function ensureRuntimeHttpCapture(runtime: unknown): RuntimeHttpCaptureState {
+  const existing = runtimeHttpCaptureStates.get(runtime as object);
+  if (existing) return existing;
+  const target = runtime as { streamSimple: (...args: any[]) => any };
+  const original = target.streamSimple;
+  const state: RuntimeHttpCaptureState = { bindings: new Map() };
+  const wrapped = function (this: unknown, model: any, context: unknown, options: any) {
+    // Virtual models route to a physical model and recurse; the physical call
+    // is the one that reaches the provider, so skip capture here.
+    if (model?.api === 'pi-virtual') return original.call(this, model, context, options);
+    const sessionId = typeof options?.sessionId === 'string' ? options.sessionId : undefined;
+    const binding = sessionId ? state.bindings.get(sessionId) : undefined;
+    if (!binding || (!binding.onModelRequestStart && !binding.onModelHttpCapture)) {
+      return original.call(this, model, context, options);
+    }
+    const requestId = randomUUID();
+    const startedAt = Date.now();
+    const provider = typeof model?.provider === 'string' ? model.provider : undefined;
+    const modelName = typeof model?.id === 'string' ? model.id : undefined;
+    const api = typeof model?.api === 'string' ? model.api : undefined;
+    try {
+      binding.onModelRequestStart?.({
+        sessionKey: binding.sessionKey,
+        piSessionId: sessionId,
+        cwd: binding.cwd,
+        sessionFile: binding.sessionFile,
+        requestId,
+        provider,
+        model: modelName,
+        api,
+        startedAt,
+      });
+    } catch {
+      /* monitoring must never break a model request */
+    }
+    const recorder = createModelHttpCaptureRecorder({
+      requestId,
+      provider,
+      model: modelName,
+      api,
+      startedAt,
+      baseFetch: typeof options?.fetch === 'function' ? options.fetch : undefined,
+      emit: (capture) => {
+        try {
+          binding.onModelHttpCapture?.(capture);
+        } catch {
+          /* monitoring must never break a model request */
+        }
+      },
+    });
+    const previousOnPayload = options?.onPayload;
+    const previousOnResponse = options?.onResponse;
+    const captureOptions = {
+      ...(options ?? {}),
+      fetch: recorder.fetch,
+      onPayload: async (payload: unknown, requestModel: unknown) => {
+        let next: unknown;
+        if (typeof previousOnPayload === 'function') {
+          next = await previousOnPayload(payload, requestModel);
+        }
+        recorder.recordPayload(next === undefined ? payload : next);
+        return next;
+      },
+      onResponse: async (response: unknown, requestModel: unknown) => {
+        const typed = response as { status?: number; headers?: unknown } | undefined;
+        if (typed) recorder.recordResponse({ status: typed.status, headers: typed.headers });
+        if (typeof previousOnResponse === 'function') {
+          return previousOnResponse(response, requestModel);
+        }
+      },
+    };
+    try {
+      const result = original.call(this, model, context, captureOptions);
+      if (result && typeof result.then === 'function') {
+        return result.catch((error: unknown) => {
+          recorder.fail(error);
+          throw error;
+        });
+      }
+      return result;
+    } catch (error) {
+      recorder.fail(error);
+      throw error;
+    }
+  };
+  target.streamSimple = wrapped;
+  runtimeHttpCaptureStates.set(runtime as object, state);
+  return state;
+}
+
+/**
+ * Bind raw HTTP capture hooks for one pi session id on a ModelRuntime.
+ * Exported for the chat adapter itself and direct integration tests.
+ */
+export function bindRuntimeHttpCapture(
+  runtime: unknown,
+  piSessionId: string,
+  binding: HttpCaptureBinding,
+): void {
+  ensureRuntimeHttpCapture(runtime).bindings.set(piSessionId, binding);
+}
+
 export function createRealChatService(
   cwd: string,
   modelRuntime?: ModelRuntime,
@@ -687,6 +1010,35 @@ export function createRealChatService(
     } catch {
       /* the run is already over; the hook's failure is not the caller's */
     }
+  }
+
+  /** Report prompt submission at the runtime boundary, failures contained. */
+  function emitPromptSubmitted(info: PromptSubmittedInfo): void {
+    try {
+      options?.onPromptSubmitted?.(info);
+    } catch {
+      /* monitoring must never break message submission */
+    }
+  }
+
+  function promptInfo(
+    session: AgentSession,
+    sessionKey: string,
+    cwd: string,
+    kind: PromptSubmittedInfo['kind'],
+    content: string,
+    imageCount: number,
+  ): PromptSubmittedInfo {
+    return {
+      sessionKey,
+      piSessionId: safeSessionString(() => session.sessionManager.getSessionId()),
+      cwd,
+      sessionFile: safeSessionString(() => session.sessionManager.getSessionFile()),
+      kind,
+      content,
+      imageCount,
+      timestamp: Date.now(),
+    };
   }
 
   /**
@@ -973,6 +1325,21 @@ export function createRealChatService(
       excludeTools: effectiveDisabled.length > 0 ? effectiveDisabled : undefined,
     });
 
+    // Bind raw HTTP capture for this pi session's model requests. The
+    // ModelRuntime wrapper reads this map by options.sessionId.
+    {
+      const piSessionId = safeSessionString(() => session.sessionManager.getSessionId());
+      if (piSessionId && (options?.onModelRequestStart || options?.onModelHttpCapture)) {
+        bindRuntimeHttpCapture(runtime, piSessionId, {
+          sessionKey: key,
+          cwd: workCwd,
+          sessionFile: safeSessionString(() => session.sessionManager.getSessionFile()),
+          onModelRequestStart: options.onModelRequestStart,
+          onModelHttpCapture: options.onModelHttpCapture,
+        });
+      }
+    }
+
     // Extensions only start when the host binds them: `session_start` is
     // emitted here, and that is what makes the MCP extension connect its
     // servers. Without this call the extensions load but never run.
@@ -982,8 +1349,27 @@ export function createRealChatService(
     // session is cached so the gate is live for the very first prompt.
     options?.onSessionCreated?.(session, { sessionKey: key, cwd: workCwd });
 
-    const unsubscribe = session.subscribe((_event) => {
-      // Events are handled at the call site level
+    const unsubscribe = session.subscribe((event: any) => {
+      // The observability adapter subscribes to the same event stream the chat
+      // stream reads. It only observes: anything it throws is swallowed here.
+      if (!options?.onSessionEvent) return;
+      try {
+        const snapshot =
+          event?.type === 'message_start' && event?.message?.role === 'assistant'
+            ? captureContextSnapshot(session)
+            : undefined;
+        options.onSessionEvent({
+          sessionKey: key,
+          piSessionId: safeSessionString(() => session.sessionManager.getSessionId()),
+          cwd: workCwd,
+          sessionFile: safeSessionString(() => session.sessionManager.getSessionFile()),
+          event,
+          timestamp: Date.now(),
+          snapshot,
+        });
+      } catch {
+        /* monitoring must never break the agent loop */
+      }
     });
 
     activeSessions.set(key, {
@@ -1637,6 +2023,16 @@ export function createRealChatService(
         if (requestedModel) await session.setModel(requestedModel);
 
         const turn = await prepareTurn(session, params);
+        emitPromptSubmitted(
+          promptInfo(
+            session,
+            sessionKey,
+            params.workspaceCwd ?? '',
+            turn.pluginMessage ? 'plugin' : 'prompt',
+            turn.content,
+            turn.images?.length ?? 0,
+          ),
+        );
         if (turn.pluginMessage) {
           await promptPluginTurn(session, { ...params, content: turn.content, pluginMessage: turn.pluginMessage });
         } else {
@@ -2137,6 +2533,16 @@ export function createRealChatService(
 
         // Build image content array for vision models
         const turn = await prepareTurn(session, params);
+        emitPromptSubmitted(
+          promptInfo(
+            session,
+            sessionKey,
+            workspaceCwd ?? '',
+            turn.pluginMessage ? 'plugin' : 'prompt',
+            turn.content,
+            turn.images?.length ?? 0,
+          ),
+        );
         // The entry this turn hangs off, read after branching so it is the
         // branch point, not wherever the conversation happened to be.
         const branchAnchor = session.sessionManager.getLeafId();
@@ -2429,6 +2835,7 @@ export function createRealChatService(
 
     async steer(sessionId: string, content: string, images?: { name: string; mimeType: string; data: string }[]): Promise<void> {
       const session = await getOrCreateAgentSession(sessionId);
+      emitPromptSubmitted(promptInfo(session, sessionId || 'default', '', 'steer', content, images?.length ?? 0));
       await session.steer(content, images?.length ? images.map((img) => ({
         type: 'image' as const,
         data: img.data,
@@ -2438,6 +2845,7 @@ export function createRealChatService(
 
     async followUp(sessionId: string, content: string, images?: { name: string; mimeType: string; data: string }[]): Promise<void> {
       const session = await getOrCreateAgentSession(sessionId);
+      emitPromptSubmitted(promptInfo(session, sessionId || 'default', '', 'followUp', content, images?.length ?? 0));
       await session.followUp(content, images?.length ? images.map((img) => ({
         type: 'image' as const,
         data: img.data,
