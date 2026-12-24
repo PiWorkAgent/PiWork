@@ -59,9 +59,9 @@
     }
   },
   "devDependencies": {
-    "playwright-core": "1.66.0",
-    "prettier": "^3.10.1",
-    "turbo": "^2.11.13",
+    "playwright-core": "1.66.1",
+    "prettier": "^3.10.3",
+    "turbo": "^2.11.17",
     "typescript": "^5.9.3"
   }
 }
