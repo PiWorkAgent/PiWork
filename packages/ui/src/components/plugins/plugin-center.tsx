@@ -1109,7 +1109,7 @@ export function PluginCenter() {
             ))}
             {!searching && visibleMarket.length === 0 && (
               <div className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
-                {t('市场目录为空')}
+                {catalog.length > 0 ? t('市场里的插件均已安装') : t('市场目录为空')}
               </div>
             )}
             {searching && visibleInstalled.length === 0 && visibleMarket.length === 0 && (

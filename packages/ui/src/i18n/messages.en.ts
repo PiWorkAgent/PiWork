@@ -370,6 +370,7 @@ export const EN_MESSAGES = {
   '市场加载失败:{error}': 'Failed to load the market: {error}',
   '市场加载中…': 'Loading market…',
   市场目录为空: 'The market is empty',
+  市场里的插件均已安装: 'All market plugins are already installed',
   '没有匹配「{query}」的插件': 'No plugins match “{query}”',
   '安装进行中:{names}': 'Installing: {names}',
   '从本地 .zip 安装插件(也可拖入)': 'Install a plugin from a local .zip (or drop one here)',
