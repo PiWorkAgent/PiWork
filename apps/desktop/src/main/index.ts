@@ -49,6 +49,8 @@ import { VoiceModelManager } from '@main/voice/builtin/model-manager';
 import { voiceInference } from '@main/voice/builtin/inference-client';
 import { buildToolCatalog } from '@main/tools/catalog';
 import { installToolContractGate } from '@main/tools/contracts';
+import { resolveWebToolsConfig } from '@main/web-tools/config';
+import { WebToolsProvider } from '@main/web-tools/provider';
 import { windows } from '@main/windows';
 import { WindowStateStore } from '@main/window-state';
 import { installApplicationMenu } from '@main/menu';
@@ -382,6 +384,16 @@ if (!gotLock) {
     // compares the list) rather than being cleared here — clearing the cache
     // mid-stream would let a steer build a second writer on the same
     // transcript.
+    // Built-in web tools (web_search / web_fetch): TokenHub Search/Fetch API.
+    // Credentials come from the environment (TOKENHUB_API_KEY; the base URL is
+    // overridable via TOKENHUB_WEB_BASE_URL). Without a key the provider is
+    // absent and createHostAgentTools registers neither tool, so no schema or
+    // prompt guidance for an uncallable tool ever reaches the model. A
+    // different provider is a config change (base URL) or a new WebToolsProvider
+    // passed here — the tool layer only calls search()/fetchPage().
+    const webToolsConfig = resolveWebToolsConfig();
+    const webTools = webToolsConfig ? new WebToolsProvider({ config: webToolsConfig }) : undefined;
+
     let toolCatalog: ToolCatalogEntry[] = [];
     const toolSettings = new ToolSettingsService(
       join(app.getPath('userData'), 'tool-settings.json'),
@@ -736,6 +748,7 @@ if (!gotLock) {
       observeUi: (sessionId, request) => uiAutomation.observe(sessionId, request),
       actUi: (sessionId, request, confirm) => uiAutomation.act(sessionId, request, confirm),
       fileIndex: fileIndexService,
+      webTools,
     });
 
     // Plugin kernel boot. The SDK IPC handlers above are already live, so a

@@ -31,6 +31,7 @@ Click the button above (or open [Releases](https://github.com/PiWorkAgent/PiWork
 - **Panels and previews** — file tree; left and right panels with tabs and splits; plugin panels embedded into the workspace as native views.
 - **Models** — multiple providers and models; built-in providers support OAuth / API key login; thinking-level switching; fetch the available model list from a provider.
 - **MCP** — configure MCP servers globally or per project; their tools automatically become available in conversations.
+- **Web tools** — built-in on-demand `web_search` / `web_fetch` tools (Tencent Cloud TokenHub, configured via environment variables), complementing the browser automation plugin.
 - **Plugins** — plugin center and marketplace, install / update / rollback, permission confirmation; dev mode can load plugin source directly.
 - **Voice** — record and transcribe input; read replies aloud; built-in sherpa-onnx models, or connect a custom provider.
 - **Appearance and language** — light / dark / follow system; UI font scaling; Chinese / English.
@@ -131,6 +132,17 @@ PI_DEV_PLUGINS=/path/to/PiWork-Plugin-Browser pnpm dev:desktop:plugins
 ```
 
 `pnpm setup` does exactly two things: install root dependencies and build the root packages. Plugin dependencies are no longer installed with this repository.
+
+### Web search and fetch (optional)
+
+The desktop app ships two on-demand tools, `web_search` and `web_fetch`, backed by [Tencent Cloud TokenHub Web Search & Fetch](https://cloud.tencent.com/document/product/1823/142261) (which proxies DeepSeek's original Search / Fetch APIs). Enable them with environment variables:
+
+| Variable | Description |
+| --- | --- |
+| `TOKENHUB_API_KEY` | Required. A TokenHub API key with the Web Search and Web Fetch plugins enabled (Guangzhou region); without it neither tool is registered |
+| `TOKENHUB_WEB_BASE_URL` | Optional. API base URL, default `https://tokenhub.tencentmaas.com`; set it to the official mirror `https://tokenhub.tencentmaas.cn` or a compatible gateway |
+
+The app reads the login shell's environment at startup, so exporting the variables in `~/.zshrc` / `~/.bashrc` and restarting is enough. Both tools are read-only and deferred (the model discovers them through `tool_search`); without credentials their schema and prompt guidance are left out of model requests. They can be switched off individually under Settings → Tools. Search results and page bodies are marked as untrusted external data.
 
 ## Plugins
 

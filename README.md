@@ -35,6 +35,8 @@
 - **模型** — 多服务商、多模型；内置服务商支持 OAuth / API Key 登录；思考等级切换；
   可从服务商拉取可用模型列表
 - **MCP** — 配置 MCP 服务器（全局 / 项目级），工具自动进入会话
+- **联网** — 内置 `web_search` / `web_fetch` 按需工具（腾讯云 TokenHub，环境变量配置），
+  与浏览器自动化插件互补
 - **插件** — 插件中心与市场，安装 / 更新 / 回滚，权限确认；
   开发模式可直接加载插件源码
 - **语音** — 录音转写输入；回复朗读；内置 sherpa-onnx 模型，也可接自定义服务商
@@ -136,6 +138,17 @@ PI_DEV_PLUGINS=/path/to/PiWork-Plugin-Browser pnpm dev:desktop:plugins
 ```
 
 `pnpm setup` 只做两件事：根依赖安装、根构建。插件依赖不再随本仓库安装。
+
+### 网页搜索与抓取（可选）
+
+桌面端内置 `web_search` 与 `web_fetch` 两个按需工具，由[腾讯云 TokenHub 网页搜索与抓取](https://cloud.tencent.com/document/product/1823/142261) 提供（底层代理 DeepSeek 原版 Search / Fetch 接口）。通过环境变量启用：
+
+| 环境变量 | 说明 |
+| --- | --- |
+| `TOKENHUB_API_KEY` | 必填。TokenHub API Key，需在控制台分别开通「网页搜索」「网页抓取」插件（地域广州）；不设置则不注册这两个工具 |
+| `TOKENHUB_WEB_BASE_URL` | 可选。API 基础地址，默认 `https://tokenhub.tencentmaas.com`；默认地址不可用时改为官方备用 `https://tokenhub.tencentmaas.cn`，或指向兼容同协议的自建网关 |
+
+应用启动时会读取登录 Shell 的环境变量，把变量写进 `~/.zshrc` / `~/.bashrc` 后重启应用即可生效。两个工具只读、按需加载（模型经 `tool_search` 发现后才加载），未配置凭据时 schema 与提示词指引不会出现在模型请求中；可在「设置 → 工具」中分别关闭。搜索结果与网页正文会标注为外部不可信数据，只作为资料参考。
 
 ## 插件
 

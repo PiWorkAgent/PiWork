@@ -63,6 +63,10 @@ const READ_ONLY_TOOLS = new Set([
   'ui_state',
   // Reads the target's accessibility tree. Observation only.
   'ui_observe',
+  // Read-only outbound HTTP lookups (search/fetch). They change nothing
+  // locally; the results are untrusted data handled by the contract guidelines.
+  'web_search',
+  'web_fetch',
 ]);
 
 export class PermissionService {
