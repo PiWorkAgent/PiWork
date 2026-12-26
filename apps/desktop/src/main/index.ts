@@ -5,7 +5,7 @@ import { hostGit, hostSessionMessages, hostWorkspaceDiff, registerIpcHandlers } 
 import { registerNativeIpcHandlers } from '@main/ipc/native';
 import { registerWindowIpcHandlers } from '@main/ipc/windows';
 import { registerNotificationIpc } from '@main/ipc/notifications';
-import { SettingsManager, ModelRegistry, ModelRuntime, getAgentDir } from '@earendil-works/pi-coding-agent';
+import { SettingsManager, ModelRegistry, ModelRuntime, getAgentDir, getShellConfig } from '@earendil-works/pi-coding-agent';
 import { createRealWorkspaceService, setSharedModelRuntime } from '@pi/sdk-wrapper/adapters';
 import type { RunSettledInfo } from '@pi/sdk-wrapper/adapters';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'fs';
@@ -923,14 +923,29 @@ app.on('window-all-closed', () => {
 });
 
 /**
- * On Windows, detect the bundled MinGit environment (shipped as
- * extraResources) and configure SettingsManager to use it.
+ * On Windows, make the bundled MinGit environment (shipped as extraResources)
+ * available as a LAST-RESORT shell.
+ *
+ * Precedence, matching pi's own resolution where possible:
+ *   1. A `shellPath` the user configured in ~/.pi/agent/settings.json is left
+ *      untouched — the bundle never overrides an explicit choice.
+ *   2. A bash pi can already resolve on the system (Git for Windows in
+ *      Program Files, the Git Bash of `git` on PATH, bash.exe on PATH) is
+ *      preferred over the bundle: it is real bash, not BusyBox ash.
+ *   3. Only when neither exists is the bundled shell used.
+ *
+ * The bundle shell is injected in MEMORY only, by shadowing the SettingsManager
+ * getters. setShellPath()/setShellCommandPrefix() persist to the shared
+ * ~/.pi/agent/settings.json (also read by the pi CLI): that would leak an
+ * installer-specific absolute path into pi's config, and if the bundle path
+ * ever moved the stale value would make pi fail with "Custom shell path not
+ * found" instead of falling back.
  *
  * The BUSYBOX MinGit flavor (what download-bash-bundle.cjs fetches) provides:
- *   - ash.exe (BusyBox POSIX shell)       → set as shellPath
+ *   - ash.exe (BusyBox POSIX shell) — a Git for Windows launcher wrapper that
+ *     sets MSYSTEM/PATH itself before starting busybox.exe
  *   - optional bash.exe, if a bundle adds one (preferred when present)
- *   - git.exe                            → added to PATH
- *   - BusyBox coreutils (ls, cat…)       → added to PATH
+ *   - git.exe and BusyBox coreutils
  *
  * Standard MinGit ships no shell at all, which is why the build requires the
  * busybox flavor and fails rather than packaging an installer without one.
@@ -939,6 +954,23 @@ app.on('window-all-closed', () => {
  */
 function injectBundledShell(settingsManager: SettingsManager): void {
   if (process.platform !== 'win32') return;
+
+  // 1. Respect a shell the user configured themselves.
+  const configured = settingsManager.getShellPath();
+  if (configured) {
+    console.log(`[bash-bundle] Keeping user shellPath: ${configured}`);
+    return;
+  }
+
+  // 2. Respect a shell pi can resolve on the system. This is what the SDK
+  //    would use on its own; the bundle is only for machines without one.
+  try {
+    const system = getShellConfig(undefined);
+    console.log(`[bash-bundle] Using system shell: ${system.shell}`);
+    return;
+  } catch {
+    // No bash on the system — fall through to the bundled shell.
+  }
 
   // Packaged: resources/bash-bundle/ (extraResources). Dev: `resourcesPath`
   // points into Electron's own dist, so also look beside the app sources —
@@ -985,26 +1017,34 @@ function injectBundledShell(settingsManager: SettingsManager): void {
     console.warn(`[bash-bundle] git.exe not found (searched ${gitCandidates.join(', ')}). Git operations may fail.`);
   }
 
-  console.log(`[bash-bundle] Using shell: ${shellPath}`);
-  settingsManager.setShellPath(shellPath);
+  const resolvedShell = shellPath;
+  const resolvedRoot = bundleRoot;
+  console.log(`[bash-bundle] Using bundled shell: ${resolvedShell}`);
+
+  // In-memory only (see the doc comment): shadow the getters on this instance
+  // so nothing is written to ~/.pi/agent/settings.json.
+  const originalGetShellPath = settingsManager.getShellPath.bind(settingsManager);
+  settingsManager.getShellPath = () => originalGetShellPath() || resolvedShell;
 
   // Add bundled bin dirs to PATH so git, coreutils, and msys-2.0.dll
   // can be found. On MSYS2, Windows paths are mapped as:
   //   C:\foo\bar → /c/foo/bar
   const pathDirs = [
-    join(bundleRoot, 'mingw64', 'bin'),
-    join(bundleRoot, 'ucrt64', 'bin'),
-    join(bundleRoot, 'usr', 'bin'),
-    join(bundleRoot, 'cmd'),
-    join(bundleRoot, 'bin'),
+    join(resolvedRoot, 'mingw64', 'bin'),
+    join(resolvedRoot, 'ucrt64', 'bin'),
+    join(resolvedRoot, 'usr', 'bin'),
+    join(resolvedRoot, 'cmd'),
+    join(resolvedRoot, 'bin'),
   ].filter((p) => existsSync(p));
 
-  if (pathDirs.length > 0) {
+  // Never override a prefix the user configured themselves; our PATH export
+  // is only a default when they have none.
+  const originalGetCommandPrefix = settingsManager.getShellCommandPrefix.bind(settingsManager);
+  if (pathDirs.length > 0 && !originalGetCommandPrefix()) {
     const unixPaths = pathDirs.map((p) =>
       '/' + p.replace(/^([A-Z]):/i, (_, d) => d.toLowerCase()).replace(/\\/g, '/'),
     );
-    settingsManager.setShellCommandPrefix(
-      `export PATH="${unixPaths.join(':')}:$PATH"`,
-    );
+    const prefix = `export PATH="${unixPaths.join(':')}:$PATH"`;
+    settingsManager.getShellCommandPrefix = () => originalGetCommandPrefix() ?? prefix;
   }
 }
