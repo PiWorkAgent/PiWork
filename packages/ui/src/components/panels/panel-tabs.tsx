@@ -5,8 +5,10 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type DragEvent as ReactDragEvent,
   type MouseEvent as ReactMouseEvent,
+  type RefObject,
 } from 'react';
 import { Check, Plus, Search, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -15,13 +17,12 @@ import { openDroppedPaths } from '@/lib/open-dropped';
 import {
   usePanelStore,
   panelIdOfTab,
-  instanceIdOfTab,
   type EditorGroup,
   type PanelEntry,
   type PanelRegion,
 } from '@/stores/panel-store';
 import { countPluginUpdates, usePluginStore } from '@/stores/plugin-store';
-import { freezeSlots, clearFreeze } from '@/stores/overlay-freeze-store';
+import { useFrozenOverlay } from '@/lib/use-frozen-overlay';
 import { useI18n } from '@/i18n';
 import { panelTitle } from './panel-title';
 import { RailIcon } from './panel-rail';
@@ -85,9 +86,15 @@ async function closeTabsSequentially(
 /**
  * The tab context menu (Close / Close Others / Close All). Its trigger is a
  * 1px point at the pointer so the menu opens where the tab was right-clicked.
+ * `contentRef` / `contentClassName` / `contentStyle` come from
+ * `useFrozenOverlay`: the menu is mounted invisible until its rect is measured
+ * and the panes it covers are frozen.
  */
 function TabContextMenu({
   menu,
+  contentRef,
+  contentClassName,
+  contentStyle,
   onClose,
   onCloseTab,
   onCloseOthers,
@@ -95,6 +102,9 @@ function TabContextMenu({
   onSplit,
 }: {
   menu: TabMenuState | null;
+  contentRef: RefObject<HTMLDivElement | null>;
+  contentClassName: string;
+  contentStyle: CSSProperties | undefined;
   onClose: () => void;
   onCloseTab: () => void;
   onCloseOthers: () => void;
@@ -121,10 +131,12 @@ function TabContextMenu({
         />
       </DropdownMenuTrigger>
       <DropdownMenuContent
+        ref={contentRef}
         align="start"
         side="bottom"
         sideOffset={2}
-        className="min-w-[10rem]"
+        className={cn('min-w-[10rem]', contentClassName)}
+        style={contentStyle}
         data-tab-menu
       >
         <DropdownMenuItem onSelect={onCloseTab}>{t('关闭')}</DropdownMenuItem>
@@ -155,9 +167,9 @@ function TabContextMenu({
  * and only pins to the right edge once the tabs no longer fit and the strip
  * scrolls under it.
  * Right-clicking a tab opens its context menu (Close / Close Others / Close
- * All / Split Right), like an editor's tab bar. The panes are frozen first,
- * so the menu floats over a snapshot instead of being covered by the native
- * views.
+ * All / Split Right), like an editor's tab bar. A layer freezes only the
+ * native panes it covers (see `useFrozenOverlay`), so the menu floats over a
+ * snapshot of those panes instead of being covered by them.
  */
 export function PanelTabs({ region = 'right' }: { region?: PanelRegion }) {
   const { t } = useI18n();
@@ -173,8 +185,10 @@ export function PanelTabs({ region = 'right' }: { region?: PanelRegion }) {
   const splitTab = usePanelStore((s) => s.splitTab);
   const setFocused = usePanelStore((s) => s.setFocused);
   const setTabOrder = usePanelStore((s) => s.setTabOrder);
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [tabMenu, setTabMenu] = useState<TabMenuState | null>(null);
+  // Each floating layer freezes only the native panes its own rect covers —
+  // see `useFrozenOverlay`.
+  const pickerOverlay = useFrozenOverlay<true>();
+  const tabMenuOverlay = useFrozenOverlay<TabMenuState>();
   // The plugin center lives in the right region, so it has no rail button to
   // carry a badge. The picker trigger is the always-visible affordance that
   // opens it — the mark goes there.
@@ -183,46 +197,9 @@ export function PanelTabs({ region = 'right' }: { region?: PanelRegion }) {
   );
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
-  // Invalidate a freeze/menu-open pair whose menu was closed while the
-  // snapshot was still being captured.
-  const openSeq = useRef(0);
 
   const byId = useMemo(() => new Map(panels.map((p) => [p.id, p])), [panels]);
 
-  /**
-   * The native slot behind a tab, or null for host panels (plain DOM, no
-   * native view to freeze) and for tabs whose panel is gone.
-   */
-  const slotIdForTab = (key: string | null | undefined): string | null => {
-    if (!key) return null;
-    const entry = byId.get(panelIdOfTab(key));
-    if (!entry?.pluginId || !entry.panelId) return null;
-    const instanceId = instanceIdOfTab(key);
-    return instanceId
-      ? `${entry.pluginId}:${entry.panelId}:${instanceId}`
-      : `${entry.pluginId}:${entry.panelId}`;
-  };
-
-  /**
-   * Freeze the panes a menu is about to float over, so nothing goes blank.
-   * Every visible pane of the column is frozen, not only the menu's anchor
-   * pane: the popover is wider than a split column and may cross into its
-   * neighbour.
-   */
-  const freezeForTabs = async (keys: readonly (string | null | undefined)[]): Promise<void> => {
-    const slotIds = keys.map(slotIdForTab).filter((slotId): slotId is string => Boolean(slotId));
-    if (slotIds.length > 0) await freezeSlots(slotIds);
-  };
-
-  // Never leave a pane frozen if this strip goes away (mode switch, window
-  // close) while one of its menus is open.
-  useEffect(
-    () => () => {
-      openSeq.current++;
-      clearFreeze();
-    },
-    [],
-  );
   const tabs = useMemo(
     () =>
       openIds
@@ -294,53 +271,28 @@ export function PanelTabs({ region = 'right' }: { region?: PanelRegion }) {
         activeId={activeId}
         openIds={openIds}
         pickerItems={pickerItems}
-        freezeForTabs={freezeForTabs}
         osDropActive={osDropActive}
         osDropHandlers={osDropHandlers}
       />
     );
   }
 
-  // The picker opens only after its pane is frozen: the popover then floats
-  // over an image of the pane instead of a blank hole.
-  const openPicker = async () => {
-    const seq = ++openSeq.current;
-    await freezeForTabs([activeId]);
-    if (seq !== openSeq.current) return;
-    setPickerOpen(true);
-  };
-  const closePicker = () => {
-    openSeq.current++;
-    setPickerOpen(false);
-    clearFreeze();
-  };
-
-  // Right-click menu: freeze the visible pane(s) first, then open at the
-  // pointer. Same freeze/clear pair as the picker.
-  const openTabMenu = async (tabKey: string, x: number, y: number) => {
-    const seq = ++openSeq.current;
-    await freezeForTabs([activeId]);
-    if (seq !== openSeq.current) return;
-    setTabMenu({ tabKey, x, y });
-  };
-  const closeTabMenu = () => {
-    openSeq.current++;
-    setTabMenu(null);
-    clearFreeze();
-  };
+  // Both layers open through `useFrozenOverlay`: mounted invisible, measured
+  // once Radix has placed them, then only the panes they actually cover are
+  // frozen before they are revealed.
   const runTabMenu = (pick: (menu: TabMenuState) => string[]) => {
-    const menu = tabMenu;
+    const menu = tabMenuOverlay.payload;
     if (!menu) return;
-    closeTabMenu();
+    tabMenuOverlay.hide();
     void closeTabsSequentially(requestCloseTab, region, pick(menu));
   };
 
   const picker = (
     <Popover
-      open={pickerOpen}
+      open={pickerOverlay.open}
       onOpenChange={(open) => {
-        if (open) void openPicker();
-        else closePicker();
+        if (open) pickerOverlay.show(true);
+        else pickerOverlay.hide();
       }}
     >
       <PopoverTrigger asChild>
@@ -361,10 +313,12 @@ export function PanelTabs({ region = 'right' }: { region?: PanelRegion }) {
         </button>
       </PopoverTrigger>
       <PopoverContent
+        ref={pickerOverlay.contentRef}
         align="start"
         side="bottom"
         sideOffset={6}
-        className="w-80 p-0"
+        className={cn('w-80 p-0', pickerOverlay.contentClassName)}
+        style={pickerOverlay.contentStyle}
         data-panel-picker={region}
       >
         <PluginPickerList items={pickerItems} openIds={openIds} onPick={openPickerItem} />
@@ -374,7 +328,7 @@ export function PanelTabs({ region = 'right' }: { region?: PanelRegion }) {
 
   function openPickerItem(id: string) {
     openPanel(id, { focus: true });
-    closePicker();
+    pickerOverlay.hide();
   }
 
   return (
@@ -429,7 +383,11 @@ export function PanelTabs({ region = 'right' }: { region?: PanelRegion }) {
                     e.preventDefault();
                     e.stopPropagation();
                     const rect = e.currentTarget.getBoundingClientRect();
-                    void openTabMenu(key, e.clientX || rect.left, e.clientY || rect.bottom);
+                    tabMenuOverlay.show({
+                      tabKey: key,
+                      x: e.clientX || rect.left,
+                      y: e.clientY || rect.bottom,
+                    });
                   }}
                   onDragStart={(e) => {
                     setDragId(key);
@@ -466,8 +424,11 @@ export function PanelTabs({ region = 'right' }: { region?: PanelRegion }) {
       </div>
     </div>
     <TabContextMenu
-      menu={tabMenu}
-      onClose={closeTabMenu}
+      menu={tabMenuOverlay.payload}
+      contentRef={tabMenuOverlay.contentRef}
+      contentClassName={tabMenuOverlay.contentClassName}
+      contentStyle={tabMenuOverlay.contentStyle}
+      onClose={tabMenuOverlay.hide}
       onCloseTab={() => runTabMenu((menu) => [menu.tabKey])}
       onCloseOthers={() =>
         runTabMenu((menu) => tabs.filter((t) => t.key !== menu.tabKey).map((t) => t.key))
@@ -476,8 +437,8 @@ export function PanelTabs({ region = 'right' }: { region?: PanelRegion }) {
       onSplit={
         region === 'right'
           ? () => {
-              const key = tabMenu?.tabKey;
-              closeTabMenu();
+              const key = tabMenuOverlay.payload?.tabKey;
+              tabMenuOverlay.hide();
               if (key) splitTab(region, key);
             }
           : undefined
@@ -504,7 +465,6 @@ function SplitTabHeader({
   activeId,
   openIds,
   pickerItems,
-  freezeForTabs,
   osDropActive,
   osDropHandlers,
 }: {
@@ -515,7 +475,6 @@ function SplitTabHeader({
   activeId: string | null;
   openIds: string[];
   pickerItems: PanelEntry[];
-  freezeForTabs: (keys: readonly (string | null | undefined)[]) => Promise<void>;
   osDropActive: boolean;
   osDropHandlers: OsFileDropHandlers;
 }) {
@@ -527,54 +486,23 @@ function SplitTabHeader({
   const splitTab = usePanelStore((s) => s.splitTab);
   const addTabToGroup = usePanelStore((s) => s.addTabToGroup);
   const moveTabBetweenGroups = usePanelStore((s) => s.moveTabBetweenGroups);
-  const [pickerGroup, setPickerGroup] = useState<string | null>(null);
-  const [tabMenu, setTabMenu] = useState<TabMenuState | null>(null);
+  // Each group's `+` picker payload is its group id; the tab menu payload is
+  // the right-click position. Per-layer freezing means a menu in one column
+  // never touches the sibling column's pane.
+  const pickerOverlay = useFrozenOverlay<string>();
+  const tabMenuOverlay = useFrozenOverlay<TabMenuState>();
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const openSeq = useRef(0);
   // One scroller per group, keyed by group id, for revealing the focused tab.
   const stripRefs = useRef(new Map<string, HTMLDivElement>());
 
-  const openGroupPicker = async (group: EditorGroup) => {
-    const seq = ++openSeq.current;
-    // Freeze every visible pane of the column: the popover may overlap more
-    // than the group it was opened from.
-    await freezeForTabs(groups.map((g) => g.active ?? g.tabs[0]));
-    if (seq !== openSeq.current) return;
-    setPickerGroup(group.id);
-  };
-  const closeGroupPicker = () => {
-    openSeq.current++;
-    setPickerGroup(null);
-    clearFreeze();
-  };
-
-  const openTabMenu = async (tabKey: string, groupId: string, x: number, y: number) => {
-    const seq = ++openSeq.current;
-    await freezeForTabs(groups.map((g) => g.active ?? g.tabs[0]));
-    if (seq !== openSeq.current) return;
-    setTabMenu({ tabKey, groupId, x, y });
-  };
-  const closeTabMenu = () => {
-    openSeq.current++;
-    setTabMenu(null);
-    clearFreeze();
-  };
   const runTabMenu = (pick: (menu: TabMenuState, group?: EditorGroup) => string[]) => {
-    const menu = tabMenu;
+    const menu = tabMenuOverlay.payload;
     if (!menu) return;
     const group = menu.groupId ? groups.find((g) => g.id === menu.groupId) : undefined;
-    closeTabMenu();
+    tabMenuOverlay.hide();
     void closeTabsSequentially(requestCloseTab, region, pick(menu, group));
   };
-
-  useEffect(
-    () => () => {
-      openSeq.current++;
-      clearFreeze();
-    },
-    [],
-  );
 
   // The focused tab may sit in any column; only the scroller that contains it
   // finds a pill to reveal. Same contract as the single strip.
@@ -679,12 +607,12 @@ function SplitTabHeader({
                             e.preventDefault();
                             e.stopPropagation();
                             const rect = e.currentTarget.getBoundingClientRect();
-                            void openTabMenu(
-                              key,
-                              group.id,
-                              e.clientX || rect.left,
-                              e.clientY || rect.bottom,
-                            );
+                            tabMenuOverlay.show({
+                              tabKey: key,
+                              groupId: group.id,
+                              x: e.clientX || rect.left,
+                              y: e.clientY || rect.bottom,
+                            });
                           }}
                           onDragStart={(e) => {
                             setDragId(key);
@@ -712,10 +640,10 @@ function SplitTabHeader({
                   </div>
                 </div>
                 <Popover
-                  open={pickerGroup === group.id}
+                  open={pickerOverlay.payload === group.id}
                   onOpenChange={(open) => {
-                    if (open) void openGroupPicker(group);
-                    else closeGroupPicker();
+                    if (open) pickerOverlay.show(group.id);
+                    else pickerOverlay.hide();
                   }}
                 >
                   <PopoverTrigger asChild>
@@ -736,10 +664,12 @@ function SplitTabHeader({
                     </button>
                   </PopoverTrigger>
                   <PopoverContent
+                    ref={pickerOverlay.contentRef}
                     align="start"
                     side="bottom"
                     sideOffset={6}
-                    className="w-80 p-0"
+                    className={cn('w-80 p-0', pickerOverlay.contentClassName)}
+                    style={pickerOverlay.contentStyle}
                     data-panel-picker={region}
                   >
                     <PluginPickerList
@@ -747,7 +677,7 @@ function SplitTabHeader({
                       openIds={openIds}
                       onPick={(id) => {
                         addTabToGroup(region, group.id, id);
-                        closeGroupPicker();
+                        pickerOverlay.hide();
                       }}
                     />
                   </PopoverContent>
@@ -759,8 +689,11 @@ function SplitTabHeader({
       })}
     </div>
     <TabContextMenu
-      menu={tabMenu}
-      onClose={closeTabMenu}
+      menu={tabMenuOverlay.payload}
+      contentRef={tabMenuOverlay.contentRef}
+      contentClassName={tabMenuOverlay.contentClassName}
+      contentStyle={tabMenuOverlay.contentStyle}
+      onClose={tabMenuOverlay.hide}
       onCloseTab={() => runTabMenu((menu) => [menu.tabKey])}
       onCloseOthers={() =>
         runTabMenu((menu, group) => (group?.tabs ?? []).filter((key) => key !== menu.tabKey))
@@ -769,8 +702,8 @@ function SplitTabHeader({
       onSplit={
         region === 'right'
           ? () => {
-              const key = tabMenu?.tabKey;
-              closeTabMenu();
+              const key = tabMenuOverlay.payload?.tabKey;
+              tabMenuOverlay.hide();
               if (key) splitTab(region, key);
             }
           : undefined

@@ -1152,3 +1152,131 @@ test('developer tools defaults to the session-wide trajectory and supports per-t
     await h.close();
   }
 });
+
+/** Visible native panes in the shell DOM, with their rects and frozen state. */
+async function nativePaneState(page) {
+  return page.evaluate(() => {
+    const panes = [];
+    for (const el of document.querySelectorAll('[data-live-slot]')) {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      panes.push({
+        id: el.dataset.liveSlot,
+        rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
+        frozen: el.querySelectorAll('img').length > 0,
+      });
+    }
+    return panes;
+  });
+}
+
+/** Which panes a viewport rect overlaps, with the layer's 8px slop. */
+function overlappedPaneIds(box, panes, margin = 8) {
+  const left = box.x - margin;
+  const top = box.y - margin;
+  const right = box.x + box.width + margin;
+  const bottom = box.y + box.height + margin;
+  return panes
+    .filter((p) => left < p.rect.right && right > p.rect.left && top < p.rect.bottom && bottom > p.rect.top)
+    .map((p) => p.id)
+    .sort();
+}
+
+test('floating layers freeze only the native panes they overlap', { timeout: 120_000 }, async () => {
+  const h = await launchApp();
+  try {
+    await waitForShell(h.page);
+    await h.page.waitForTimeout(500);
+
+    // Two native panels so a split gives each column one.
+    await openProbePanel(h.page);
+    await h.page.locator('[data-live-slot]').first().waitFor({ state: 'visible' });
+
+    await h.page.click('[data-panel-picker-trigger="right"]');
+    await h.page.waitForSelector('[data-panel-picker="right"]:not(.opacity-0)');
+    await h.page.waitForTimeout(400);
+    await h.page.click('[data-panel-pick$=":doc"]');
+    await h.page.waitForSelector('[data-panel-tab^="plugin:pi.e2e-fixture:doc"][data-state="active"]');
+
+    // Split the doc tab to the right: probe stays left, doc moves right.
+    await h.page.locator('[data-panel-tab^="plugin:pi.e2e-fixture:doc"]').click({ button: 'right' });
+    await h.page.waitForSelector('[data-tab-menu]:not(.opacity-0)');
+    await h.page.locator('[data-tab-menu] [role="menuitem"]').last().click();
+    await waitUntil(async () => (await nativePaneState(h.page)).length === 2, {
+      label: 'two visible native panes after split',
+    });
+    await h.page.waitForTimeout(200);
+
+    const assertFrozenMatchesGeometry = async (selector, label) => {
+      const box = await h.page.locator(selector).boundingBox();
+      assert.ok(box, `${label} has a box`);
+      return waitUntil(
+        async () => {
+          const panes = await nativePaneState(h.page);
+          const expected = overlappedPaneIds(box, panes);
+          const frozen = panes
+            .filter((p) => p.frozen)
+            .map((p) => p.id)
+            .sort();
+          return JSON.stringify(expected) === JSON.stringify(frozen) ? { panes, expected, frozen } : null;
+        },
+        { label: `${label} to freeze exactly the panes it covers` },
+      );
+    };
+    const assertNothingFrozen = async (label) => {
+      await waitUntil(async () => (await nativePaneState(h.page)).every((p) => !p.frozen), {
+        label: `${label} to clear the freeze`,
+      });
+    };
+
+    // 1. Tab context menu in the left column: its 160px menu stays inside the
+    //    left column, so the right column's pane must not be snapshotted.
+    await h.page.locator(`[data-panel-tab="${PROBE_PANEL}"]`).click({ button: 'right' });
+    await h.page.waitForSelector('[data-tab-menu]:not(.opacity-0)');
+    // The menu was mounted hidden while it measured; keyboard focus must have
+    // landed on it all the same.
+    assert.equal(
+      await h.page.evaluate(() => !!document.activeElement?.closest('[data-tab-menu]')),
+      true,
+      'menu takes keyboard focus while it was measuring',
+    );
+    const menu = await assertFrozenMatchesGeometry('[data-tab-menu]', 'tab menu');
+    assert.equal(menu.expected.length, 1, 'left-column menu covers only its own column');
+    assert.equal(menu.expected[0], 'pi.e2e-fixture:probe');
+    assert.ok(
+      !menu.frozen.some((id) => id.startsWith('pi.e2e-fixture:doc')),
+      'the sibling column pane stays live',
+    );
+
+    await h.page.keyboard.press('Escape');
+    await h.page.waitForSelector('[data-tab-menu]', { state: 'detached' });
+    await assertNothingFrozen('closing the tab menu');
+
+    // 2. The left group's `+` picker is 320px wide and crosses the splitter,
+    //    so it freezes both panes — exactly the ones its rect overlaps.
+    await h.page.locator('[data-group-add]').first().click();
+    await h.page.waitForSelector('[data-panel-picker="right"]:not(.opacity-0)');
+    // Same for the picker's search box: it must be focused even though it
+    // mounted hidden for the measurement.
+    assert.equal(
+      await h.page.evaluate(() => {
+        const el = document.activeElement;
+        return el?.tagName === 'INPUT' && !!el.closest('[data-plugin-picker]');
+      }),
+      true,
+      'search input has focus once the picker is revealed',
+    );
+    const picker = await assertFrozenMatchesGeometry('[data-panel-picker="right"]', 'group picker');
+    assert.equal(picker.expected.length, 2);
+    assert.ok(picker.expected.includes('pi.e2e-fixture:probe'));
+    assert.ok(picker.expected.some((id) => id.startsWith('pi.e2e-fixture:doc:')), 'multi-instance doc pane frozen');
+
+    await h.page.keyboard.press('Escape');
+    await h.page.waitForSelector('[data-panel-picker="right"]', { state: 'detached' });
+    await assertNothingFrozen('closing the group picker');
+
+    assert.deepEqual(h.pageErrors, []);
+  } finally {
+    await h.close();
+  }
+});
