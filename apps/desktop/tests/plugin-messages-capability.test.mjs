@@ -309,6 +309,7 @@ test('chat.send relays a plugin request card with display and agent text kept ap
   const { channel, payload } = renderer[0];
   assert.equal(channel, 'pi:chat:send');
   assert.equal(result.messageId, payload.pluginMessage.id);
+  assert.equal(payload.openChat, true, 'a request answered in chat reveals it by default');
 
   const data = payload.pluginMessage;
   assert.equal(data.pluginId, plugin);
@@ -337,6 +338,12 @@ test('chat.send accepts a request with no visible copy', async () => {
   assert.match(data.agentText, /翻译并展示$/);
 });
 
+test('chat.send can opt out of revealing a folded chat column', async () => {
+  const { hub, renderer } = makeHub();
+  await hub.dispatch(plugin, 'chat.send', { agentText: '翻译', openChat: false });
+  assert.equal(renderer[0].payload.openChat, false);
+});
+
 test('chat.send requires text or agentText, and validates structured fields', async () => {
   const { hub } = makeHub();
   await assert.rejects(hub.dispatch(plugin, 'chat.send', {}), /text \(or agentText\) is required/);
@@ -347,5 +354,9 @@ test('chat.send requires text or agentText, and validates structured fields', as
   await assert.rejects(
     hub.dispatch(plugin, 'chat.send', { text: 'hi', status: 'loud' }),
     /chat\.send: status must be/,
+  );
+  await assert.rejects(
+    hub.dispatch(plugin, 'chat.send', { text: 'hi', openChat: 'no' }),
+    /chat\.send: openChat must be a boolean/,
   );
 });

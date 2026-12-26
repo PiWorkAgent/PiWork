@@ -403,6 +403,15 @@ export class CapabilityHub {
           throw new Error('chat.send: text (or agentText) is required');
         }
         if (!this.sendToRenderer) throw new Error('chat.send: no renderer attached');
+        // Whether the shell should pop a folded chat column open for this
+        // request. Default true: most requests are answered in the
+        // conversation. A plugin that renders the answer itself (the browser
+        // selection popup) passes false so the request does not resize the
+        // panel the user is reading.
+        const openChat = params.openChat;
+        if (openChat !== undefined && typeof openChat !== 'boolean') {
+          throw new Error('chat.send: openChat must be a boolean');
+        }
         const plugin = this.registry.get(pluginId);
         const name = plugin?.manifest.name ?? pluginId;
 
@@ -444,6 +453,7 @@ export class CapabilityHub {
           text: data.agentText,
           pluginMessage: data,
           pluginId,
+          openChat: openChat !== false,
           ...(workspaceId ? { workspaceId } : {}),
         });
         return { ok: true, messageId: data.id };
