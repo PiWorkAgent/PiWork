@@ -359,6 +359,9 @@ export class BrowserManager {
   private urlChangedCallbacks: UrlChangedCallback[] = [];
   private windowOpenCallbacks: WindowOpenCallback[] = [];
   private challengeCallbacks: ((tabId: string, kind: ChallengeKind | null) => void)[] = [];
+  private loadingCallbacks: ((tabId: string, loading: boolean) => void)[] = [];
+  private shortcutCallbacks: ((tabId: string, action: 'find' | 'newTab' | 'closeTab' | 'address') => void)[] = [];
+  private foundInPageCallbacks: ((tabId: string, result: { matches: number; activeMatchOrdinal: number; finalUpdate?: boolean }) => void)[] = [];
   /** Listeners for pointer activity inside any engine view (see onNativeInput). */
   private nativeInputCallbacks: (() => void)[] = [];
   /** Tabs closed by the LRU cap: their URL survives so re-activation reloads. */
@@ -948,10 +951,36 @@ export class BrowserManager {
     // Cmd+0 / Ctrl+0 — Chrome's reset: drop this site's manual zoom and
     // re-fit. (Keyboard is the one input before-input-event can see.)
     wc.on('before-input-event', (event, input) => {
-      if (input.type === 'keyDown' && (input.meta || input.control) && input.key === '0') {
+      if (input.type !== 'keyDown' || !(input.meta || input.control)) return;
+      if (!input.shift && !input.alt && input.key === '0') {
         event.preventDefault();
         this.resetManualZoom(t);
+        return;
       }
+      if (input.shift || input.alt) return;
+      const key = String(input.key || '').toLowerCase();
+      const action: 'find' | 'newTab' | 'closeTab' | 'address' | null =
+        key === 'f' ? 'find' : key === 't' ? 'newTab' : key === 'w' ? 'closeTab' : key === 'l' ? 'address' : null;
+      if (!action) return;
+      // Panel-level browser chrome shortcuts: forward to the plugin panel that
+      // owns this engine view instead of letting the page or window handle them.
+      event.preventDefault();
+      this.shortcutCallbacks.forEach((cb) => cb(t.id, action));
+    });
+    wc.on('did-start-loading', () => {
+      this.loadingCallbacks.forEach((cb) => cb(t.id, true));
+    });
+    wc.on('did-stop-loading', () => {
+      this.loadingCallbacks.forEach((cb) => cb(t.id, false));
+    });
+    wc.on('found-in-page', (_event, result) => {
+      this.foundInPageCallbacks.forEach((cb) =>
+        cb(t.id, {
+          matches: Number(result.matches) || 0,
+          activeMatchOrdinal: Number(result.activeMatchOrdinal) || 0,
+          finalUpdate: result.finalUpdate === true,
+        }),
+      );
     });
 
     wc.on('did-navigate', (_event, url) => {
@@ -1536,9 +1565,13 @@ export class BrowserManager {
    */
   private scheduleAutoZoom(t: BrowserTab): void {
     this.cancelScheduledZoom(t);
-    t.zoomChainTimers = [200, 800, 2000, 4000].map((delay) =>
-      setTimeout(() => void this.computeAutoZoom(t), delay),
-    );
+    // Measure once shortly after the load settles, then at most one quiet
+    // follow-up (large deadband) for lazy columns/images. The old 4-step chain
+    // visibly resized the page several times as it converged.
+    t.zoomChainTimers = [
+      setTimeout(() => void this.computeAutoZoom(t, 0.02), 140),
+      setTimeout(() => void this.computeAutoZoom(t, 0.08), 1200),
+    ];
   }
 
   /** Cancel any pending scheduled zoom (e.g., when navigate starts). */
@@ -1548,7 +1581,7 @@ export class BrowserManager {
   }
 
   /** Measure page content width vs webview width and auto-fit zoom. */
-  private async computeAutoZoom(t: BrowserTab): Promise<void> {
+  private async computeAutoZoom(t: BrowserTab, deadband = 0.02): Promise<void> {
     // Re-entrant guard — prevent concurrent zoom computations on one tab
     if (t.zoomComputing) return;
     if (!t.alive()) return;
@@ -1589,8 +1622,8 @@ export class BrowserManager {
         current: t.currentZoom,
         minZoom: BrowserManager.AUTO_FIT_MIN,
       });
-      // Hysteresis: a scrollbar-noise step must not re-apply a ~2% zoom forever.
-      if (Math.abs(target - t.currentZoom) > 0.02) {
+      // Hysteresis: a scrollbar-noise step must not re-apply a small zoom change.
+      if (Math.abs(target - t.currentZoom) > deadband) {
         t.currentZoom = target;
         await this.applyZoom(t);
       }
@@ -4001,6 +4034,45 @@ export class BrowserManager {
   /** Register a callback for URL changes (any tab; the tab id rides along). */
   onUrlChanged(cb: UrlChangedCallback): void {
     this.urlChangedCallbacks.push(cb);
+  }
+
+  onLoadingChange(cb: (tabId: string, loading: boolean) => void): void {
+    this.loadingCallbacks.push(cb);
+  }
+
+  onShortcut(cb: (tabId: string, action: 'find' | 'newTab' | 'closeTab' | 'address') => void): void {
+    this.shortcutCallbacks.push(cb);
+  }
+
+  onFoundInPage(
+    cb: (tabId: string, result: { matches: number; activeMatchOrdinal: number; finalUpdate?: boolean }) => void,
+  ): void {
+    this.foundInPageCallbacks.push(cb);
+  }
+
+  /** Native find-in-page (highlight + scroll to the match). Returns the request id. */
+  findInPage(text: string, options: { forward?: boolean; findNext?: boolean } = {}, tabId?: string): number {
+    const t = this.requireTab(tabId);
+    try {
+      return t.wc.findInPage(text, {
+        forward: options.forward !== false,
+        findNext: options.findNext === true,
+      });
+    } catch {
+      return 0;
+    }
+  }
+
+  stopFindInPage(
+    action: 'clearSelection' | 'keepSelection' | 'activateSelection' = 'clearSelection',
+    tabId?: string,
+  ): void {
+    const t = this.requireTab(tabId);
+    try {
+      t.wc.stopFindInPage(action);
+    } catch {
+      /* tab may be gone */
+    }
   }
 
   /** Register interest in popup-open attempts (window.open / target=_blank). */

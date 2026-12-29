@@ -249,6 +249,7 @@ export interface ElectronAPI {
       to?: number;
       search?: string;
       limit?: number;
+      onlyBrowser?: boolean;
     }) => Promise<ObservabilityToolQueryResult>;
     getLlmQuery: (query?: {
       sessionId?: string;

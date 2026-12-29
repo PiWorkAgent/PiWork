@@ -465,6 +465,8 @@ export type CapabilityMethod =
   | 'browser.walk'
   | 'browser.getText'
   | 'browser.evaluate'
+  | 'browser.findInPage'
+  | 'browser.stopFindInPage'
   /**
    * Tab management for the multi-tab engine. `sessionId` names the
    * conversation whose bucket the tab belongs to — every method here except

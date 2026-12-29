@@ -884,6 +884,27 @@ export class WindowRegistry implements BrowserRouter {
         windowId: ctx.windowId,
       });
     });
+    ctx.browserManager.onLoadingChange((tabId, loading) => {
+      this.system?.pushHostEvent('browser.loading', 'browser', {
+        tabId,
+        loading,
+        windowId: ctx.windowId,
+      });
+    });
+    ctx.browserManager.onShortcut((tabId, action) => {
+      this.system?.pushHostEvent('browser.shortcut', 'browser', {
+        tabId,
+        action,
+        windowId: ctx.windowId,
+      });
+    });
+    ctx.browserManager.onFoundInPage((tabId, result) => {
+      this.system?.pushHostEvent('browser.findResult', 'browser', {
+        tabId,
+        ...result,
+        windowId: ctx.windowId,
+      });
+    });
     // Pointer entering a native pane (engine tab or plugin page) never reaches
     // the shell's DOM — there is no `pointerleave` on the view it left behind.
     // Tell the shell so it dismisses anything its DOM kept open (tooltips);
