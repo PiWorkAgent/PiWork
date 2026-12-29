@@ -50,6 +50,135 @@ import {
   previewText,
   sanitizeValue,
 } from './sanitize.js';
+import { estimateContentOutput } from './tokens.js';
+
+/** A tool result's telemetry, whitelisted from `details` (see types). */
+interface ExtractedToolTelemetry {
+  browser?: Record<string, unknown>;
+  ops: Array<{ name: string; ms?: number; at?: number; meta?: string }>;
+  truncated?: boolean;
+  imagesDropped?: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function shortStr(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const text = value.trim();
+  if (!text) return undefined;
+  return text.length > max ? text.slice(0, max) : text;
+}
+
+function nonNegInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(0, Math.round(value))
+    : undefined;
+}
+
+function boolOf(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined;
+}
+
+/**
+ * Read the telemetry a tool result may carry:
+ * - `details.__contract` — written by the host's tool-contract gate;
+ * - `details.observability` — written by a plugin (see ToolObservabilityTelemetry).
+ *
+ * Only whitelisted scalars/short ids are copied — never page text or input
+ * values — so a plugin cannot smuggle payloads into the trace store this way.
+ */
+export function extractToolTelemetry(details: unknown): ExtractedToolTelemetry {
+  const out: ExtractedToolTelemetry = { ops: [] };
+  if (!isRecord(details)) return out;
+
+  const contract = isRecord(details.__contract) ? details.__contract : undefined;
+  if (contract) {
+    if (typeof contract.truncated === 'boolean') out.truncated = contract.truncated;
+    const imagesDropped = nonNegInt(contract.imagesDropped);
+    if (imagesDropped && imagesDropped > 0) out.imagesDropped = imagesDropped;
+  }
+
+  const obs = isRecord(details.observability) ? details.observability : undefined;
+  if (obs) {
+    const browser = isRecord(obs.browser) ? obs.browser : undefined;
+    if (browser) {
+      const clean: Record<string, unknown> = {};
+      const site = shortStr(browser.site, 120);
+      if (site) clean.site = site;
+      const tabId = shortStr(browser.tabId, 80);
+      if (tabId) clean.tabId = tabId;
+      if (browser.authKind === 'login' || browser.authKind === 'captcha') {
+        clean.authKind = browser.authKind;
+      }
+      const truncated = boolOf(browser.truncated);
+      if (truncated !== undefined) clean.truncated = truncated;
+      if (truncated === true) out.truncated = true;
+
+      const notes = isRecord(browser.injectedNotes) ? browser.injectedNotes : undefined;
+      if (notes) {
+        const count = nonNegInt(notes.count);
+        const chars = nonNegInt(notes.chars);
+        const ids = Array.isArray(notes.ids)
+          ? notes.ids
+              .map((id) => shortStr(id, 60))
+              .filter((id): id is string => !!id)
+              .slice(0, 20)
+          : [];
+        clean.injectedNotes = {
+          ...(count !== undefined ? { count } : {}),
+          ...(chars !== undefined ? { chars } : {}),
+          ...(ids.length ? { ids } : {}),
+        };
+      }
+      if (Array.isArray(browser.recipeHints)) {
+        const hints = browser.recipeHints
+          .map((name) => shortStr(name, 80))
+          .filter((name): name is string => !!name)
+          .slice(0, 5);
+        if (hints.length) clean.recipeHints = hints;
+      }
+      const recipe = shortStr(browser.recipe, 80);
+      if (recipe) clean.recipe = recipe;
+      const recipeReplay = boolOf(browser.recipeReplay);
+      if (recipeReplay !== undefined) clean.recipeReplay = recipeReplay;
+      const steps = nonNegInt(browser.steps);
+      if (steps !== undefined) clean.steps = steps;
+      const failedStep = nonNegInt(browser.failedStep);
+      if (failedStep !== undefined) clean.failedStep = failedStep;
+      if (isRecord(browser.observe)) {
+        const observe: Record<string, unknown> = {};
+        const shown = nonNegInt(browser.observe.shown);
+        const total = nonNegInt(browser.observe.total);
+        const mode = shortStr(browser.observe.mode, 24);
+        if (shown !== undefined) observe.shown = shown;
+        if (total !== undefined) observe.total = total;
+        if (mode) observe.mode = mode;
+        if (Object.keys(observe).length > 0) clean.observe = observe;
+      }
+      if (Object.keys(clean).length > 0) out.browser = clean;
+    }
+
+    if (Array.isArray(obs.ops)) {
+      for (const raw of obs.ops.slice(0, 20)) {
+        if (!isRecord(raw)) continue;
+        const name = shortStr(raw.name, 80);
+        if (!name) continue;
+        const ms = nonNegInt(raw.ms);
+        const at = nonNegInt(raw.at);
+        const meta = shortStr(raw.meta, 120);
+        out.ops.push({
+          name,
+          ...(ms !== undefined ? { ms } : {}),
+          ...(at !== undefined ? { at } : {}),
+          ...(meta ? { meta } : {}),
+        });
+      }
+    }
+  }
+  return out;
+}
 
 export type ObservabilityPushChannel =
   | 'event'
@@ -1472,6 +1601,12 @@ export class TraceManager {
       result && typeof result === 'object' && 'content' in (result as Record<string, unknown>)
         ? (result as Record<string, unknown>).content
         : result;
+    const resultDetails =
+      result && typeof result === 'object' && 'details' in (result as Record<string, unknown>)
+        ? (result as Record<string, unknown>).details
+        : undefined;
+    const telemetry = extractToolTelemetry(resultDetails);
+    const outputStats = estimateContentOutput(resultContent);
     const output = settings.saveToolPayloads
       ? sanitizeValue(resultContent, {
           redactSecrets: settings.redactSecrets,
@@ -1505,6 +1640,11 @@ export class TraceManager {
         toolCallId,
         timing: reportedDuration !== undefined ? 'exact' : 'measured',
         outputChars: contentChars(resultContent),
+        outputTokensEst: outputStats.tokensEst,
+        ...(outputStats.images > 0 ? { outputImages: outputStats.images } : {}),
+        ...(telemetry.truncated !== undefined ? { truncated: telemetry.truncated } : {}),
+        ...(telemetry.imagesDropped ? { imagesDropped: telemetry.imagesDropped } : {}),
+        ...(telemetry.browser ? { browser: telemetry.browser } : {}),
         isError,
         durationMs: duration,
         streaming: false,
@@ -1521,8 +1661,27 @@ export class TraceManager {
         ...(execution.metadata ?? {}),
         timing: reportedDuration !== undefined ? 'exact' : 'measured',
         outputChars: contentChars(resultContent),
+        outputTokensEst: outputStats.tokensEst,
+        ...(outputStats.images > 0 ? { outputImages: outputStats.images } : {}),
+        ...(telemetry.truncated !== undefined ? { truncated: telemetry.truncated } : {}),
+        ...(telemetry.imagesDropped ? { imagesDropped: telemetry.imagesDropped } : {}),
+        ...(telemetry.browser ? { browser: telemetry.browser } : {}),
       };
     }
+    // Sub-steps the plugin reported (navigate → load / snapshot / inject …)
+    // become child spans under this tool span: the trace graph and the tool
+    // detail panel read them without a new event type.
+    if (span && telemetry.ops.length > 0) {
+      this.recordToolOps(state, {
+        toolSpanId: span.spanId,
+        toolCallId,
+        toolName,
+        startTime: active.startedAt,
+        endTime,
+        ops: telemetry.ops,
+      });
+    }
+    this.recomputeToolOutputEstimate(state);
     if (isError) state.detail.trace.errorCount += 1;
     this.addEvent(state, isError ? 'tool.failed' : 'tool.completed', {
       spanId: active.spanId,
@@ -1916,7 +2075,72 @@ export class TraceManager {
     this.queueUsage(state);
   }
 
+  /**
+   * Turn a plugin's reported sub-steps into child spans of the tool span.
+   *
+   * Offsets are relative to the tool call start (`at`), or laid out
+   * sequentially when the plugin only reports durations. Bounds are clamped
+   * to the tool span so the integrity check's parent/child time rules hold.
+   */
+  private recordToolOps(
+    state: ActiveTraceState,
+    input: {
+      toolSpanId: string;
+      toolCallId: string;
+      toolName: string;
+      startTime: number;
+      endTime: number;
+      ops: Array<{ name: string; ms?: number; at?: number; meta?: string }>;
+    },
+  ): void {
+    let cursor = input.startTime;
+    for (const op of input.ops) {
+      if (state.detail.spans.length >= MAX_ACTIVE_SPANS) break;
+      const rel =
+        op.at !== undefined
+          ? Math.max(0, op.at)
+          : Math.max(0, cursor - input.startTime);
+      const start = Math.min(input.endTime, input.startTime + rel);
+      const duration = Math.min(
+        Math.max(0, op.ms ?? 0),
+        Math.max(0, input.endTime - start),
+      );
+      try {
+        this.startSpan(state, {
+          type: 'custom',
+          name: op.name,
+          parentSpanId: input.toolSpanId,
+          startTime: start,
+          endTime: start + duration,
+          duration,
+          status: 'completed',
+          metadata: {
+            kind: 'tool-op',
+            toolCallId: input.toolCallId,
+            toolName: input.toolName,
+            ...(op.meta ? { detail: op.meta } : {}),
+          },
+        });
+      } catch {
+        // Span caps must never break tool recording.
+        break;
+      }
+      cursor = start + duration;
+    }
+  }
+
+  /** Sum tool output token estimates onto the trace (derived, not provider-reported). */
+  private recomputeToolOutputEstimate(state: ActiveTraceState): void {
+    let sum = 0;
+    for (const tool of state.detail.toolExecutions) {
+      const value = tool.metadata?.outputTokensEst;
+      if (typeof value === 'number' && Number.isFinite(value)) sum += value;
+    }
+    state.detail.trace.toolOutputTokensEst = sum;
+  }
+
   private recomputeTraceTotals(state: ActiveTraceState): void {
+    this.recomputeToolOutputEstimate(state);
     const trace = state.detail.trace;
     let input = 0;
     let output = 0;

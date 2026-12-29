@@ -54,13 +54,15 @@ apps/desktop/src/main/observability/
 | user `message_end` | `context.changed` (`change: 'user_message'`) |
 | `tool_execution_start` | `tool` span + `ToolExecution` (input, args preview), `tool.started` |
 | `tool_execution_update` | streaming metadata only (output chars) |
-| `tool_execution_end` | finalize `tool` span + `ToolExecution` (duration prefers `event.durationMs`), `tool.completed` / `tool.failed`, `error.occurred` |
+| `tool_execution_end` | finalize `tool` span + `ToolExecution` (duration prefers `event.durationMs`), `tool.completed` / `tool.failed`, `error.occurred`; lifts `result.details` telemetry into span/execution metadata (see below) |
 | `turn_end` | finalize `turn` span, `turn.completed` |
 | `auto_retry_start` / `auto_retry_end` | `retry` span, `retry.started` / `retry.completed`, `error.occurred` on failure |
 | `compaction_start` / `compaction_end` | `compaction` span, `compaction.started` / `compaction.completed`, `context.changed (compaction)` |
 | `agent_settled` | finalize open spans, Trace (`completed` / `cancelled` / `failed`), `agent.completed`, `trace.completed` / `trace.failed` |
 
 ## Honesty / data semantics
+
+- **Tool telemetry**: a tool result's `details` may carry two host-read keys. The tool-contract gate writes `details.__contract` (truncated / imagesDropped / outputChars); plugins may write `details.observability` (whitelisted `browser` fields — site, tabId, authKind, truncated, injected note ids/counts, recipe hints/replay, step counts, observe counts — plus `ops: [{name, ms, at?, meta?}]` sub-steps). `TraceManager.onToolEnd` copies only those whitelisted scalars/short ids into the tool span and `ToolExecution` metadata — never page text or input values — and turns `ops` into `custom` child spans under the tool span (the span graph and tool detail panel show them). `outputTokensEst` is a CJK-aware character heuristic (`tokens.ts`), labelled `est` everywhere; `trace.toolOutputTokensEst` and the usage stats' totals sum it without mixing into provider-reported token totals.
 
 - Cost: `usage.actualCost` only when `usage.cost.totalFromProvider === true`; otherwise the value is `estimatedCost` with `usageSource: 'catalog-estimate'`. Trace `costSource` is `provider-reported`, `catalog-estimate`, `mixed` or `unavailable`.
 - Context snapshots are `pre-request` (resolved PiWork session context). In addition, the chat adapter wraps `ModelRuntime.streamSimple` to inject a capturing `fetch` per model request, recording the **actual HTTP-layer exchange**: method, redacted URL/query, request headers/body, response status/headers and raw response body (including SSE) in `span.http`. Retries appear as multiple `attempts`. Providers that do not use an interceptable fetch (e.g. WebSocket transports) fall back to `capturedVia: 'payload'` with the provider payload + status/headers only. Bodies are capped at 1 MB per attempt; headers/query secrets are always masked; bodies follow `savePromptPayloads` / `redactSecrets`.

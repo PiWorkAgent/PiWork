@@ -72,6 +72,33 @@ export interface ContractOutcome {
   info: ToolContractEvent;
 }
 
+/**
+ * Attach the contract's measured outcome to a tool result's `details`.
+ *
+ * The trace store reads `details.__contract` into the tool span's metadata
+ * (truncated / imagesDropped / outputChars). `details` rides on the pi tool
+ * result and is not model-facing; the transcript's `pickToolResultDetails`
+ * only copies known display keys, so this reserved key never reaches the UI.
+ */
+export function attachContractInfo(details: unknown, info: ToolContractEvent): unknown {
+  if (details === undefined || details === null) return { __contract: slimContractInfo(info) };
+  if (typeof details !== 'object' || Array.isArray(details)) return details;
+  return { ...(details as Record<string, unknown>), __contract: slimContractInfo(info) };
+}
+
+/** The measured outcome only — sessionKey/modelInput stay out of the message. */
+function slimContractInfo(info: ToolContractEvent): Omit<ToolContractEvent, 'sessionKey' | 'modelInput'> {
+  return {
+    tool: info.tool,
+    domain: info.domain,
+    source: info.source,
+    ok: info.ok,
+    truncated: info.truncated,
+    imagesDropped: info.imagesDropped,
+    outputChars: info.outputChars,
+  };
+}
+
 export const DEFAULT_MAX_OUTPUT_CHARS = 50_000;
 export const DEFAULT_MAX_OUTPUT_LINES = 2_000;
 const MIN_OUTPUT_CHARS = 1_000;
@@ -612,11 +639,14 @@ export function installToolContractGate(
     }
 
     console.info('[tool-contract]', JSON.stringify(outcome.info));
-    if (!prevResult && !outcome.changed) return undefined;
+    // Always return details: the contract's measured outcome rides there for
+    // the trace store (see attachContractInfo), even when content is unchanged.
+    // Spreading the original result keeps fields we do not touch
+    // (structuredContent, usage) when the previous hook returned nothing.
     return {
-      ...prevResult,
+      ...(prevResult ?? ctx.result),
       content: outcome.content as never,
-      details: outcome.details,
+      details: attachContractInfo(outcome.details, outcome.info),
       isError: outcome.isError,
     };
   };

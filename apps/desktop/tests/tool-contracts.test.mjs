@@ -14,7 +14,9 @@ import {
   DEFAULT_MAX_OUTPUT_LINES,
   ToolContractRegistry,
   applyToolContract,
+  attachContractInfo,
   deriveSnippet,
+  installToolContractGate,
 } from '../src/main/tools/contracts.ts';
 
 test('deriveSnippet uses the first description line and caps its length', () => {
@@ -189,4 +191,59 @@ test('a bad contract cannot set a zero or unbounded limit', () => {
   const contract = registry.resolve('weird');
   assert.equal(contract?.limits.maxOutputChars, 1_000);
   assert.equal(contract?.limits.maxOutputLines, 10_000);
+});
+
+test('attachContractInfo adds the measured outcome under __contract without dropping plugin details', () => {
+  const info = {
+    tool: 'browser_get_state',
+    sessionKey: 's',
+    domain: 'browser',
+    source: 'manifest',
+    ok: true,
+    truncated: true,
+    imagesDropped: 2,
+    outputChars: 9000,
+    modelInput: null,
+  };
+  const withPlugin = attachContractInfo(
+    { observability: { browser: { site: 'example.com' } }, card: { root: 'x' } },
+    info,
+  );
+  assert.equal(withPlugin.__contract.truncated, true);
+  assert.equal(withPlugin.__contract.imagesDropped, 2);
+  assert.equal(withPlugin.__contract.outputChars, 9000);
+  assert.equal('sessionKey' in withPlugin.__contract, false, 'sessionKey stays out of the message');
+  assert.equal('modelInput' in withPlugin.__contract, false);
+  assert.equal(withPlugin.card.root, 'x');
+  assert.equal(withPlugin.observability.browser.site, 'example.com');
+
+  const fromEmpty = attachContractInfo(undefined, info);
+  assert.equal(fromEmpty.__contract.truncated, true);
+  assert.equal(fromEmpty.__contract.tool, 'browser_get_state');
+
+  // Non-object details are left alone (nothing could carry the key).
+  assert.equal(attachContractInfo('raw', info), 'raw');
+});
+
+test('the contract gate attaches __contract while preserving plugin details and structuredContent', async () => {
+  const session = { agent: {}, model: undefined };
+  installToolContractGate(session, 's1');
+  const result = await session.agent.afterToolCall(
+    {
+      toolCall: { name: 'browser_navigate', id: 'c1' },
+      result: {
+        content: [{ type: 'text', text: '已打开 https://example.com' }],
+        details: { observability: { browser: { site: 'example.com' } } },
+        structuredContent: { keep: true },
+      },
+      isError: false,
+    },
+    undefined,
+  );
+  assert.equal(result.content[0].text, '已打开 https://example.com');
+  assert.deepEqual(result.structuredContent, { keep: true });
+  assert.deepEqual(result.details.observability.browser, { site: 'example.com' });
+  const info = result.details.__contract;
+  assert.equal(typeof info.truncated, 'boolean');
+  assert.equal(info.outputChars, '已打开 https://example.com'.length);
 });

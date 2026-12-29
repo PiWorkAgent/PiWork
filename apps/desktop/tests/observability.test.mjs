@@ -18,6 +18,7 @@ import { computeContextDiff, ObservabilityStore } from '@main/observability/stor
 import { normalizeUsage } from '@main/observability/trace-manager';
 import { redactText, redactValue } from '@main/observability/redact';
 import { sanitizeValue, previewText } from '@main/observability/sanitize';
+import { estimateTokens, estimateContentOutput } from '@main/observability/tokens';
 import { createModelHttpCaptureRecorder } from '../../../packages/sdk-wrapper/src/utils/http-capture.ts';
 import { checkTraceIntegrity, usageTotalFromResponseBody } from '@main/observability/integrity';
 import { buildEvaluationPrompt, extractTraceInputText, parseEvaluationResponse } from '@main/observability/evaluation';
@@ -2614,4 +2615,164 @@ test('mergeSseResponse: OpenAI Responses and Google streams merge, unknown forma
   assert.match(unknown.error, /未识别/);
   const empty = mergeSseResponse('event: ping\n\n');
   assert.equal(empty.ok, false);
+});
+
+test('estimateTokens is a rough CJK-aware heuristic', () => {
+  assert.equal(estimateTokens(''), 0);
+  assert.equal(estimateTokens('abcd'), 1);
+  assert.equal(estimateTokens('打开网页'), 4);
+  const out = estimateContentOutput([
+    { type: 'text', text: 'hello world' },
+    { type: 'image', data: 'A'.repeat(10_000), mimeType: 'image/png' },
+  ]);
+  assert.equal(out.images, 1);
+  assert.equal(out.textChars, 'hello world'.length);
+  assert.equal(out.tokensEst, estimateTokens('hello world'));
+});
+
+test('tool result details feed the trace: browser fields, truncation, child ops, token estimate', async (t) => {
+  const dir = tempDir(t);
+  const service = new ObservabilityService(dir);
+  await service.init();
+  const session = '/tmp/browser-telemetry.jsonl';
+  const t0 = Date.now() - 5000;
+  service.promptSubmitted({
+    sessionKey: session,
+    cwd: '/work',
+    kind: 'prompt',
+    content: 'open the site',
+    imageCount: 0,
+    timestamp: t0,
+  });
+  emit(service, session, { type: 'agent_start' }, t0 + 1);
+  emit(service, session, { type: 'turn_start' }, t0 + 2);
+  emit(
+    service,
+    session,
+    { type: 'message_start', message: { role: 'assistant', provider: 'p', model: 'm', api: 'api', timestamp: t0 + 3 } },
+    t0 + 3,
+    snapshot(),
+  );
+  emit(
+    service,
+    session,
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'toolCall', id: 'b1', name: 'browser_navigate', arguments: { url: 'https://example.com' } },
+          { type: 'toolCall', id: 'r1', name: 'read', arguments: { path: 'a.ts' } },
+        ],
+        provider: 'p',
+        model: 'm',
+        timestamp: t0 + 3,
+        durationMs: 50,
+        stopReason: 'toolUse',
+        usage: { input: 10, output: 5, totalTokens: 15 },
+      },
+    },
+    t0 + 60,
+  );
+  emit(
+    service,
+    session,
+    { type: 'tool_execution_start', toolCallId: 'b1', toolName: 'browser_navigate', args: { url: 'https://example.com' } },
+    t0 + 70,
+  );
+  emit(
+    service,
+    session,
+    { type: 'tool_execution_start', toolCallId: 'r1', toolName: 'read', args: { path: 'a.ts' } },
+    t0 + 75,
+  );
+  emit(
+    service,
+    session,
+    {
+      type: 'tool_execution_end',
+      toolCallId: 'b1',
+      toolName: 'browser_navigate',
+      result: {
+        content: [{ type: 'text', text: '已打开 https://example.com — Example Domain\n\n可交互元素:\n[1] link "More information"' }],
+        details: {
+          __contract: { truncated: true, imagesDropped: 0, outputChars: 999 },
+          observability: {
+            browser: {
+              site: 'example.com',
+              tabId: 't1',
+              authKind: null,
+              injectedNotes: { count: 1, ids: ['n1'], chars: 20 },
+              recipeHints: ['搜索'],
+              pageText: 'SHOULD_NOT_BE_STORED',
+            },
+            ops: [
+              { name: 'browser.load', ms: 120 },
+              { name: 'browser.snapshot', ms: 30 },
+              { name: 'browser.memory-inject', ms: 1, meta: '1 条 · 20 字' },
+            ],
+          },
+        },
+      },
+      isError: false,
+      durationMs: 200,
+    },
+    t0 + 270,
+  );
+  emit(
+    service,
+    session,
+    {
+      type: 'tool_execution_end',
+      toolCallId: 'r1',
+      toolName: 'read',
+      result: { content: [{ type: 'text', text: 'const a = 1;' }] },
+      isError: false,
+      durationMs: 40,
+    },
+    t0 + 280,
+  );
+  emit(service, session, { type: 'turn_end', message: { stopReason: 'toolUse' }, toolResults: [] }, t0 + 290);
+  emit(service, session, { type: 'agent_settled', aborted: false }, t0 + 300);
+  await service.store.flushAll();
+
+  const trace = service.listTraces({ sessionId: session }).traces[0];
+  const detail = service.getTraceDetail(trace.traceId);
+  const browserSpan = detail.spans.find((span) => span.name === 'browser_navigate');
+  assert.equal(browserSpan.metadata.outputTokensEst > 0, true);
+  assert.equal(browserSpan.metadata.truncated, true, 'contract truncation reaches the trace');
+  assert.equal(browserSpan.metadata.browser.site, 'example.com');
+  assert.equal(browserSpan.metadata.browser.tabId, 't1');
+  assert.deepEqual(browserSpan.metadata.browser.injectedNotes.ids, ['n1']);
+  assert.deepEqual(browserSpan.metadata.browser.recipeHints, ['搜索']);
+  assert.equal('pageText' in browserSpan.metadata.browser, false, 'unknown/sensitive details are dropped');
+  assert.equal(JSON.stringify(browserSpan.metadata).includes('SHOULD_NOT_BE_STORED'), false);
+  const browserExec = detail.toolExecutions.find((item) => item.spanId === browserSpan.spanId);
+  assert.equal(browserExec.metadata.truncated, true);
+  assert.equal(browserExec.metadata.browser.site, 'example.com');
+  assert.ok(browserExec.metadata.outputTokensEst > 0);
+
+  const ops = detail.spans.filter((span) => span.parentSpanId === browserSpan.spanId);
+  assert.deepEqual(ops.map((span) => span.name), ['browser.load', 'browser.snapshot', 'browser.memory-inject']);
+  assert.equal(ops[0].duration, 120);
+  assert.equal(ops[0].type, 'custom');
+  assert.equal(ops[0].metadata.kind, 'tool-op');
+  assert.ok(ops.every((span) => span.startTime >= browserSpan.startTime && span.endTime <= browserSpan.endTime));
+  const opIds = new Set(ops.map((span) => span.spanId));
+  const opIssues = (detail.trace.integrity?.issues ?? []).filter(
+    (issue) => issue.spanId && opIds.has(issue.spanId),
+  );
+  assert.deepEqual(opIssues, [], 'child ops introduce no integrity issues');
+
+  assert.ok(detail.trace.toolOutputTokensEst > 0);
+  const stats = service.getUsageStats({ sessionId: session });
+  assert.equal(stats.totals.toolOutputTokensEst, detail.trace.toolOutputTokensEst);
+  const browserStats = stats.byTool.find((item) => item.toolName === 'browser_navigate');
+  assert.equal(browserStats.truncatedCalls, 1);
+  assert.ok(browserStats.totalOutputTokensEst > 0);
+
+  const onlyBrowser = service.getToolQuery({ sessionId: session, onlyBrowser: true });
+  assert.equal(onlyBrowser.total, 1);
+  assert.equal(onlyBrowser.recent[0].toolName, 'browser_navigate');
+  assert.deepEqual(onlyBrowser.stats.map((item) => item.toolName), ['browser_navigate']);
 });

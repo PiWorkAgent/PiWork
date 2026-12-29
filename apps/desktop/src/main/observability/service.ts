@@ -151,7 +151,7 @@ export class ObservabilityService {
   }
 
   getToolQuery(
-    query: ObservabilityStatsQuery & { search?: string; limit?: number } = {},
+    query: ObservabilityStatsQuery & { search?: string; limit?: number; onlyBrowser?: boolean } = {},
   ): ObservabilityToolQueryResult {
     return this.store.getToolQuery(query);
   }

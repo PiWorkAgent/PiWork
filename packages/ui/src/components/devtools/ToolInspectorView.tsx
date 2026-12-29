@@ -4,7 +4,28 @@ import type { ObservabilityToolQueryResult, ToolExecution } from '@pi/types';
 import { cn } from '@/lib/utils';
 import { observabilityApi } from './api';
 import { useDevtoolsFilterStore } from './store';
-import { STATUS_CLASS, STATUS_LABEL, fmtDateTime, fmtMs } from './format';
+import { STATUS_CLASS, STATUS_LABEL, fmtDateTime, fmtMs, fmtNum } from './format';
+
+/** Browser context recorded on a tool call's metadata (see trace-manager). */
+function browserMeta(tool: ToolExecution): {
+  site?: string;
+  tokens?: number;
+  truncated: boolean;
+} {
+  const meta = tool.metadata ?? {};
+  const browser =
+    meta.browser && typeof meta.browser === 'object'
+      ? (meta.browser as Record<string, unknown>)
+      : undefined;
+  return {
+    site: browser && typeof browser.site === 'string' ? browser.site : undefined,
+    tokens:
+      typeof meta.outputTokensEst === 'number' && Number.isFinite(meta.outputTokensEst)
+        ? meta.outputTokensEst
+        : undefined,
+    truncated: meta.truncated === true,
+  };
+}
 
 export function ToolInspectorView({
   refreshToken,
@@ -20,18 +41,24 @@ export function ToolInspectorView({
   const [data, setData] = useState<ObservabilityToolQueryResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [onlyBrowser, setOnlyBrowser] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      setData(await observabilityApi.getToolQuery({ search: search.trim() || undefined }));
+      setData(
+        await observabilityApi.getToolQuery({
+          search: search.trim() || undefined,
+          onlyBrowser: onlyBrowser || undefined,
+        }),
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, [search]);
+  }, [search, onlyBrowser]);
 
   useEffect(() => {
     void load();
@@ -41,39 +68,47 @@ export function ToolInspectorView({
     onOpenInTrajectory?.(tool.traceId, tool.spanId);
   };
 
-  const renderCallRow = (tool: ToolExecution) => (
-    <tr
-      key={tool.toolExecutionId}
-      data-tool-call={tool.spanId}
-      tabIndex={0}
-      role="button"
-      title={`${tool.toolName} · ${fmtMs(tool.duration)}\nTrace ${tool.traceId}\n点击跳转到轨迹中的对应工具调用`}
-      className="cursor-pointer border-t border-border/50 hover:bg-accent/50 focus:bg-accent/50 focus:outline-none"
-      onClick={() => open(tool)}
-      onKeyDown={(event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
-        event.preventDefault();
-        open(tool);
-      }}
-    >
-      <td className="px-2 py-0.5 font-mono font-medium">{tool.toolName}</td>
-      <td className="px-2 py-0.5">
-        <span className={cn('rounded px-1 py-0.5 text-[9px]', STATUS_CLASS[tool.status])}>
-          {STATUS_LABEL[tool.status as keyof typeof STATUS_LABEL] ?? tool.status}
-        </span>
-      </td>
-      <td className="px-2 py-0.5 font-mono">{fmtMs(tool.duration)}</td>
-      <td className="px-2 py-0.5 font-mono text-muted-foreground">
-        {tool.traceId.slice(0, 8)}
-      </td>
-      <td className="px-2 py-0.5 font-mono text-muted-foreground">
-        {fmtDateTime(tool.startTime)}
-      </td>
-      <td className="px-2 py-0.5 text-right text-muted-foreground">
-        <ExternalLink className="h-3 w-3" aria-hidden />
-      </td>
-    </tr>
-  );
+  const renderCallRow = (tool: ToolExecution) => {
+    const info = browserMeta(tool);
+    return (
+      <tr
+        key={tool.toolExecutionId}
+        data-tool-call={tool.spanId}
+        tabIndex={0}
+        role="button"
+        title={`${tool.toolName} · ${fmtMs(tool.duration)}\nTrace ${tool.traceId}\n点击跳转到轨迹中的对应工具调用`}
+        className="cursor-pointer border-t border-border/50 hover:bg-accent/50 focus:bg-accent/50 focus:outline-none"
+        onClick={() => open(tool)}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          event.preventDefault();
+          open(tool);
+        }}
+      >
+        <td className="px-2 py-0.5 font-mono font-medium">{tool.toolName}</td>
+        <td className="px-2 py-0.5 font-mono text-muted-foreground">{info.site ?? '—'}</td>
+        <td className="px-2 py-0.5">
+          <span className={cn('rounded px-1 py-0.5 text-[9px]', STATUS_CLASS[tool.status])}>
+            {STATUS_LABEL[tool.status as keyof typeof STATUS_LABEL] ?? tool.status}
+          </span>
+        </td>
+        <td className="px-2 py-0.5 font-mono">{fmtMs(tool.duration)}</td>
+        <td className="px-2 py-0.5 font-mono text-muted-foreground">
+          {info.tokens !== undefined ? `~${fmtNum(info.tokens)}` : '—'}
+        </td>
+        <td className="px-2 py-0.5 font-mono">{info.truncated ? '是' : '—'}</td>
+        <td className="px-2 py-0.5 font-mono text-muted-foreground">
+          {tool.traceId.slice(0, 8)}
+        </td>
+        <td className="px-2 py-0.5 font-mono text-muted-foreground">
+          {fmtDateTime(tool.startTime)}
+        </td>
+        <td className="px-2 py-0.5 text-right text-muted-foreground">
+          <ExternalLink className="h-3 w-3" aria-hidden />
+        </td>
+      </tr>
+    );
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -88,6 +123,20 @@ export function ToolInspectorView({
           />
         </div>
         <span className="text-muted-foreground">共 {data?.total ?? 0} 次调用</span>
+        <button
+          type="button"
+          aria-pressed={onlyBrowser}
+          title="只显示浏览器插件（browser_*）的工具调用"
+          onClick={() => setOnlyBrowser((value) => !value)}
+          className={cn(
+            'rounded border px-1.5 py-0.5',
+            onlyBrowser
+              ? 'border-primary bg-primary/10 text-primary'
+              : 'border-border hover:bg-accent',
+          )}
+        >
+          只看浏览器
+        </button>
         <span className="ml-auto text-[9px] text-muted-foreground">
           点击一行跳转到轨迹中的对应工具调用
         </span>
@@ -112,7 +161,7 @@ export function ToolInspectorView({
           <div className="rounded-md border border-border bg-card p-2">
             <div className="mb-1 text-[11px] font-medium">工具统计</div>
             <div className="overflow-auto">
-              <table className="w-full min-w-[520px] text-left text-[10px]">
+              <table className="w-full min-w-[680px] text-left text-[10px]">
                 <thead className="text-muted-foreground">
                   <tr>
                     <th className="py-0.5 pr-2 font-medium">工具</th>
@@ -120,7 +169,9 @@ export function ToolInspectorView({
                     <th className="py-0.5 pr-2 font-medium">错误</th>
                     <th className="py-0.5 pr-2 font-medium">成功率</th>
                     <th className="py-0.5 pr-2 font-medium">平均</th>
-                    <th className="py-0.5 font-medium">最大</th>
+                    <th className="py-0.5 pr-2 font-medium">最大</th>
+                    <th className="py-0.5 pr-2 font-medium" title="工具返回内容的估算 token 合计（文本）">输出估算</th>
+                    <th className="py-0.5 font-medium">截断</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -135,7 +186,13 @@ export function ToolInspectorView({
                         {tool.calls > 0 ? `${(((tool.calls - tool.errors) / tool.calls) * 100).toFixed(1)}%` : '—'}
                       </td>
                       <td className="py-0.5 pr-2 font-mono">{fmtMs(tool.avgDurationMs)}</td>
-                      <td className="py-0.5 font-mono">{fmtMs(tool.maxDurationMs)}</td>
+                      <td className="py-0.5 pr-2 font-mono">{fmtMs(tool.maxDurationMs)}</td>
+                      <td className="py-0.5 pr-2 font-mono text-muted-foreground">
+                        {tool.totalOutputTokensEst ? `~${fmtNum(tool.totalOutputTokensEst)}` : '—'}
+                      </td>
+                      <td className="py-0.5 font-mono text-muted-foreground">
+                        {tool.truncatedCalls ? tool.truncatedCalls : '—'}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -146,12 +203,15 @@ export function ToolInspectorView({
           <div className="rounded-md border border-border bg-card p-2">
             <div className="mb-1 text-[11px] font-medium">最慢的调用</div>
             <div className="overflow-auto">
-              <table className="w-full min-w-[520px] text-left text-[10px]">
+              <table className="w-full min-w-[680px] text-left text-[10px]">
                 <thead className="text-muted-foreground">
                   <tr>
                     <th className="px-2 py-0.5 font-medium">工具</th>
+                    <th className="px-2 py-0.5 font-medium">网站</th>
                     <th className="px-2 py-0.5 font-medium">状态</th>
                     <th className="px-2 py-0.5 font-medium">耗时</th>
+                    <th className="px-2 py-0.5 font-medium" title="工具返回内容的估算 token（文本）">输出估算</th>
+                    <th className="px-2 py-0.5 font-medium">截断</th>
                     <th className="px-2 py-0.5 font-medium">Trace</th>
                     <th className="px-2 py-0.5 font-medium">时间</th>
                     <th className="px-2 py-0.5 font-medium" />
@@ -165,12 +225,15 @@ export function ToolInspectorView({
           <div className="rounded-md border border-border bg-card p-2">
             <div className="mb-1 text-[11px] font-medium">最近的调用</div>
             <div className="overflow-auto">
-              <table className="w-full min-w-[520px] text-left text-[10px]">
+              <table className="w-full min-w-[680px] text-left text-[10px]">
                 <thead className="text-muted-foreground">
                   <tr>
                     <th className="px-2 py-0.5 font-medium">工具</th>
+                    <th className="px-2 py-0.5 font-medium">网站</th>
                     <th className="px-2 py-0.5 font-medium">状态</th>
                     <th className="px-2 py-0.5 font-medium">耗时</th>
+                    <th className="px-2 py-0.5 font-medium" title="工具返回内容的估算 token（文本）">输出估算</th>
+                    <th className="px-2 py-0.5 font-medium">截断</th>
                     <th className="px-2 py-0.5 font-medium">Trace</th>
                     <th className="px-2 py-0.5 font-medium">时间</th>
                     <th className="px-2 py-0.5 font-medium" />

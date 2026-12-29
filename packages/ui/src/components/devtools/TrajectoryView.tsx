@@ -1567,6 +1567,11 @@ export function TrajectoryView({
         <span title="模型输出 tokens（含推理输出）">
           输出 <b className="font-mono">{fmtNum(trace.totalOutputTokens)}</b>
         </span>
+        {trace.toolOutputTokensEst !== undefined && (
+          <span title="工具返回内容进入上下文的估算 token（按字符启发式估算，非模型报告值）">
+            工具输出估算 <b className="font-mono">~{fmtNum(trace.toolOutputTokensEst)}</b>
+          </span>
+        )}
         <span title={`缓存读取 ${trace.totalCacheReadTokens.toLocaleString()} ÷ 总输入 ${promptTokens.toLocaleString()}（未缓存输入 + 缓存读取 + 缓存写入）`}>
           缓存命中 <b className="font-mono">{fmtPct(cacheHit)}</b>
         </span>

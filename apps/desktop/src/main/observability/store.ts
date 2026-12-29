@@ -729,6 +729,13 @@ export class ObservabilityStore {
           stat.totalDurationMs += tool.duration;
           stat.maxDurationMs = Math.max(stat.maxDurationMs, tool.duration);
         }
+        const est = tool.metadata?.outputTokensEst;
+        if (typeof est === 'number' && Number.isFinite(est)) {
+          stat.totalOutputTokensEst = (stat.totalOutputTokensEst ?? 0) + est;
+        }
+        if (tool.metadata?.truncated === true) {
+          stat.truncatedCalls = (stat.truncatedCalls ?? 0) + 1;
+        }
       }
     }
     for (const stat of map.values()) {
@@ -783,6 +790,7 @@ export class ObservabilityStore {
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
       totalTokens: 0,
+      toolOutputTokensEst: 0,
       cost: 0,
       avgDurationMs: 0,
       errorRate: 0,
@@ -801,6 +809,8 @@ export class ObservabilityStore {
       totals.cacheReadTokens += trace.totalCacheReadTokens;
       totals.cacheWriteTokens += trace.totalCacheWriteTokens;
       totals.totalTokens += trace.totalTokens;
+      totals.toolOutputTokensEst =
+        (totals.toolOutputTokensEst ?? 0) + (trace.toolOutputTokensEst ?? 0);
       totals.cost += trace.totalCost ?? 0;
       if (typeof trace.duration === 'number') {
         durationSum += trace.duration;
@@ -827,20 +837,23 @@ export class ObservabilityStore {
   }
 
   getToolQuery(
-    query: StatsFilter & { search?: string; limit?: number } = {},
+    query: StatsFilter & { search?: string; limit?: number; onlyBrowser?: boolean } = {},
   ): ObservabilityToolQueryResult {
     const details = this.detailsInFilter(query);
     const search = query.search?.trim().toLowerCase();
+    const matchesTool = (toolName: string): boolean => {
+      if (query.onlyBrowser && !toolName.startsWith('browser_')) return false;
+      if (search && !toolName.toLowerCase().includes(search)) return false;
+      return true;
+    };
     const executions: Array<{ execution: ToolExecution; trace: ObservabilityTrace }> = [];
     for (const detail of details) {
       for (const tool of detail.toolExecutions) {
-        if (search && !tool.toolName.toLowerCase().includes(search)) continue;
+        if (!matchesTool(tool.toolName)) continue;
         executions.push({ execution: tool, trace: detail.trace });
       }
     }
-    const stats = this.aggregateToolStats(details).filter(
-      (stat) => !search || stat.toolName.toLowerCase().includes(search),
-    );
+    const stats = this.aggregateToolStats(details).filter((stat) => matchesTool(stat.toolName));
     const slowest = [...executions]
       .sort((a, b) => (b.execution.duration ?? 0) - (a.execution.duration ?? 0))
       .slice(0, 10)

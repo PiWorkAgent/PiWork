@@ -82,7 +82,15 @@ export function OverviewView() {
         <StatCard label="Trace 总数" value={String(totals.traces)} sub={`完成 ${totals.completed} · 失败 ${totals.failed} · 运行中 ${totals.running} · 取消 ${totals.cancelled}`} />
         <StatCard label="LLM 调用" value={String(totals.llmCalls)} />
         <StatCard label="工具调用" value={String(totals.toolCalls)} />
-        <StatCard label="总 Tokens" value={fmtNum(totals.totalTokens)} sub={`入 ${fmtNum(totals.inputTokens)} · 出 ${fmtNum(totals.outputTokens)} · 缓存读 ${fmtNum(totals.cacheReadTokens)}`} />
+        <StatCard
+          label="总 Tokens"
+          value={fmtNum(totals.totalTokens)}
+          sub={`入 ${fmtNum(totals.inputTokens)} · 出 ${fmtNum(totals.outputTokens)} · 缓存读 ${fmtNum(totals.cacheReadTokens)}${
+            (totals.toolOutputTokensEst ?? 0) > 0
+              ? ` · 工具返回估算 ~${fmtNum(totals.toolOutputTokensEst)}`
+              : ''
+          }`}
+        />
         <StatCard label="总成本" value={fmtCost(totals.cost)} />
         <StatCard label="平均耗时 / 错误率" value={`${fmtMs(totals.avgDurationMs)} · ${fmtPct(totals.errorRate)}`} />
         <StatCard
@@ -166,6 +174,7 @@ export function OverviewView() {
                 <th className="py-0.5 font-medium">错误</th>
                 <th className="py-0.5 font-medium">平均</th>
                 <th className="py-0.5 font-medium">最大</th>
+                <th className="py-0.5 font-medium" title="工具返回内容的估算 token 合计（文本）">输出估算</th>
               </tr>
             </thead>
             <tbody>
@@ -178,6 +187,9 @@ export function OverviewView() {
                   </td>
                   <td className="py-0.5 font-mono">{fmtMs(tool.avgDurationMs)}</td>
                   <td className="py-0.5 font-mono">{fmtMs(tool.maxDurationMs)}</td>
+                  <td className="py-0.5 font-mono text-muted-foreground">
+                    {tool.totalOutputTokensEst ? `~${fmtNum(tool.totalOutputTokensEst)}` : '—'}
+                  </td>
                 </tr>
               ))}
             </tbody>

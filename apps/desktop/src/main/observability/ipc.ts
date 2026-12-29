@@ -91,12 +91,15 @@ function parseStatsQuery(raw: unknown): ObservabilityStatsQuery {
   };
 }
 
-function parseListQuery(raw: unknown): ObservabilityStatsQuery & { search?: string; limit?: number } {
+function parseListQuery(
+  raw: unknown,
+): ObservabilityStatsQuery & { search?: string; limit?: number; onlyBrowser?: boolean } {
   const input = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   return {
     ...parseStatsQuery(input),
     search: optString(input.search, 200),
     limit: clampInt(input.limit, 30, 1, 100),
+    onlyBrowser: optBool(input.onlyBrowser),
   };
 }
 

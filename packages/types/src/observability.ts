@@ -123,6 +123,13 @@ export interface ObservabilityTrace {
   errorCount: number;
   llmCalls: number;
   toolCalls: number;
+  /**
+   * Estimated tokens the model paid for tool results in this trace (text
+   * content only, heuristic — see observability/tokens.ts). Not part of the
+   * provider-reported token totals: it answers "how much of this run's cost
+   * was browser/tool output".
+   */
+  toolOutputTokensEst?: number;
   metadata?: Record<string, unknown>;
   /** Deterministic chain/integrity check result (derived). */
   integrity?: TraceIntegritySummary;
@@ -392,6 +399,10 @@ export interface ObservabilityToolStats {
   avgDurationMs: number;
   maxDurationMs: number;
   totalDurationMs: number;
+  /** Estimated model tokens of this tool's results (text only). */
+  totalOutputTokensEst?: number;
+  /** Calls whose result was flagged truncated (plugin or contract). */
+  truncatedCalls?: number;
 }
 
 export interface ObservabilityTimelineBucket {
@@ -427,6 +438,8 @@ export interface ObservabilityUsageStats {
     cacheReadTokens: number;
     cacheWriteTokens: number;
     totalTokens: number;
+    /** Estimated model tokens paid for tool results (text only). */
+    toolOutputTokensEst?: number;
     cost: number;
     avgDurationMs: number;
     errorRate: number;
@@ -531,4 +544,41 @@ export interface ObservabilityEventCount {
 
 export interface ObservabilityClearResult {
   cleared: number;
+}
+
+/**
+ * Structured telemetry a tool result may carry in `details.observability`.
+ *
+ * This is the plugin → trace channel: a plugin knows things the host's tool
+ * span cannot infer (which site a browser tool acted on, whether its snapshot
+ * was truncated, which notes were injected, how long each internal step
+ * took). The host whitelists these fields into the tool span — page content
+ * and input values must never ride here.
+ */
+export interface ToolObservabilityTelemetry {
+  browser?: {
+    /** Registrable domain the call acted on. */
+    site?: string;
+    tabId?: string;
+    /** Login / captcha pages are surfaced as their own trace facet. */
+    authKind?: 'login' | 'captcha' | null;
+    /** The tool result was cut down (plugin-side snapshot cap). */
+    truncated?: boolean;
+    /** Note ids injected into the tool's response (ids + counts only). */
+    injectedNotes?: { count?: number; ids?: string[]; chars?: number };
+    /** Recipe names offered as hints in the response. */
+    recipeHints?: string[];
+    /** Recipe the call replayed, when it named one. */
+    recipe?: string;
+    recipeReplay?: boolean;
+    steps?: number;
+    failedStep?: number;
+    observe?: { shown?: number; total?: number; mode?: string };
+  };
+  /**
+   * Sub-steps inside the tool call, in execution order. Offsets (`at`) and
+   * durations (`ms`) are relative to the tool call start; the host turns them
+   * into child spans under the tool span.
+   */
+  ops?: Array<{ name: string; ms?: number; at?: number; meta?: string }>;
 }

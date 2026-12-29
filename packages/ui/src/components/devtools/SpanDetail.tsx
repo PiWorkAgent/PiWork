@@ -198,9 +198,34 @@ function LlmDetail({
   );
 }
 
-function ToolDetail({ span, detail }: { span: ObservabilitySpan; detail: ObservabilityTraceDetail }) {
+function ToolDetail({
+  span,
+  detail,
+  onSelectSpan,
+}: {
+  span: ObservabilitySpan;
+  detail: ObservabilityTraceDetail;
+  onSelectSpan?: (spanId: string) => void;
+}) {
   const execution = detail.toolExecutions.find((item) => item.spanId === span.spanId);
   const meta = span.metadata ?? {};
+  const browser =
+    meta.browser && typeof meta.browser === 'object'
+      ? (meta.browser as Record<string, unknown>)
+      : undefined;
+  const childOps = detail.spans.filter(
+    (item) => item.parentSpanId === span.spanId && item.type === 'custom',
+  );
+  const notes =
+    browser?.injectedNotes && typeof browser.injectedNotes === 'object'
+      ? (browser.injectedNotes as Record<string, unknown>)
+      : undefined;
+  const observe =
+    browser?.observe && typeof browser.observe === 'object'
+      ? (browser.observe as Record<string, unknown>)
+      : undefined;
+  const authKind =
+    browser?.authKind === 'login' ? '登录页' : browser?.authKind === 'captcha' ? '人机验证' : '—';
   return (
     <div className="space-y-2">
       <div className="grid grid-cols-2 gap-1.5">
@@ -208,9 +233,87 @@ function ToolDetail({ span, detail }: { span: ObservabilitySpan; detail: Observa
         <Field label="Tool Call ID">{String(meta.toolCallId ?? '—')}</Field>
         <Field label="耗时来源">{String(meta.timing ?? '—')}</Field>
         <Field label="结果字符数">{fmtNum(Number(meta.outputChars ?? 0))}</Field>
+        <Field label="输出估算 tokens（文本）">
+          {typeof meta.outputTokensEst === 'number' ? `~${fmtNum(meta.outputTokensEst)}` : '—'}
+        </Field>
+        <Field label="截断 / 图片">
+          {meta.truncated === true ? '截断' : '否'}
+          {typeof meta.outputImages === 'number' && meta.outputImages > 0
+            ? ` · 返回 ${meta.outputImages} 张图`
+            : ''}
+          {typeof meta.imagesDropped === 'number' && meta.imagesDropped > 0
+            ? ` · 丢图 ${meta.imagesDropped}`
+            : ''}
+        </Field>
         <Field label="状态">{STATUS_LABEL[span.status]}</Field>
         <Field label="嵌套于">{String(meta.parentToolCallId ?? '—')}</Field>
       </div>
+      {browser && (
+        <Section title="浏览器上下文">
+          <div className="grid grid-cols-2 gap-1.5">
+            <Field label="网站">{String(browser.site ?? '—')}</Field>
+            <Field label="标签页">{String(browser.tabId ?? '—')}</Field>
+            <Field label="页面类型">{authKind}</Field>
+            <Field label="结果截断">{browser.truncated === true ? '是' : '否'}</Field>
+            <Field label="注入记忆">
+              {notes
+                ? `${Number(notes.count ?? (Array.isArray(notes.ids) ? notes.ids.length : 0))} 条${
+                    typeof notes.chars === 'number' ? ` · ${fmtNum(notes.chars)} 字` : ''
+                  }`
+                : '—'}
+            </Field>
+            <Field label="配方提示">
+              {Array.isArray(browser.recipeHints) && browser.recipeHints.length > 0
+                ? browser.recipeHints.map(String).join('、')
+                : '—'}
+            </Field>
+            <Field label="回放配方">
+              {typeof browser.recipe === 'string'
+                ? `${browser.recipe}${browser.recipeReplay === true ? ' · 回放' : ''}`
+                : '—'}
+            </Field>
+            <Field label="步数 / 失败步">
+              {typeof browser.steps === 'number'
+                ? `${browser.steps}${typeof browser.failedStep === 'number' && browser.failedStep > 0 ? ` / 第 ${browser.failedStep} 步` : ''}`
+                : '—'}
+            </Field>
+            {observe && (
+              <Field label="观察">
+                {typeof observe.shown === 'number' ? `${fmtNum(observe.shown)} 个元素` : '—'}
+                {typeof observe.total === 'number' && observe.total !== observe.shown
+                  ? `（共 ${fmtNum(observe.total)}）`
+                  : ''}
+                {typeof observe.mode === 'string' ? ` · ${observe.mode}` : ''}
+              </Field>
+            )}
+          </div>
+          {notes && Array.isArray(notes.ids) && notes.ids.length > 0 && (
+            <div className="truncate font-mono text-[10px] text-muted-foreground">
+              记忆 ID：{notes.ids.map(String).join(', ')}
+            </div>
+          )}
+        </Section>
+      )}
+      {childOps.length > 0 && (
+        <Section title={`子步骤（${childOps.length}）`}>
+          <div className="space-y-0.5">
+            {childOps.map((op) => (
+              <button
+                key={op.spanId}
+                type="button"
+                title="查看此子步骤"
+                onClick={() => onSelectSpan?.(op.spanId)}
+                className="flex w-full items-center gap-2 rounded border border-border bg-muted/20 px-2 py-1 text-left text-[10px] hover:bg-accent"
+              >
+                <span className="font-mono">{op.name}</span>
+                <span className="ml-auto font-mono text-muted-foreground">
+                  {fmtOffset(op.startTime, span.startTime)} · {fmtMs(op.duration)}
+                </span>
+              </button>
+            ))}
+          </div>
+        </Section>
+      )}
       {span.error && (
         <Section title="错误">
           <div className="whitespace-pre-wrap text-[11px] text-red-600 dark:text-red-400">
@@ -410,7 +513,9 @@ export function SpanDetail({
             {span.type === 'llm' && (
               <LlmDetail span={span} snapshot={snapshot} diff={diff} snapshotLoading={snapshotLoading} />
             )}
-            {span.type === 'tool' && <ToolDetail span={span} detail={detail} />}
+            {span.type === 'tool' && (
+              <ToolDetail span={span} detail={detail} onSelectSpan={onSelectSpan} />
+            )}
             {span.type === 'context' && (
               <>
                 {snapshot ? (

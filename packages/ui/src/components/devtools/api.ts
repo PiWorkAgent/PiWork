@@ -77,6 +77,7 @@ interface ObservabilityBridge {
     to?: number;
     search?: string;
     limit?: number;
+    onlyBrowser?: boolean;
   }): Promise<ObservabilityToolQueryResult>;
   getLlmQuery(query?: {
     sessionId?: string;
@@ -145,6 +146,7 @@ export const observabilityApi = {
     to?: number;
     search?: string;
     limit?: number;
+    onlyBrowser?: boolean;
   }) => requireBridge().getToolQuery(query),
   getLlmQuery: (query?: {
     sessionId?: string;
