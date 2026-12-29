@@ -21,6 +21,7 @@ import {
 } from '@main/files/workspace-io';
 import { assertInsideWorkspace } from '@main/files/path-utils';
 import { collectAgentChanges } from '@main/checkpoints/agent-changes';
+import { withVisionFallback } from './browser-vision-fallback.js';
 import {
   keepSessionFile,
   keepSessionFileCurrent,
@@ -1473,7 +1474,18 @@ export class CapabilityHub {
         // where the user says yes.
         const fallback =
           sessionId && this.getPermissionMode?.(sessionId) === 'full' ? 'accept' : 'dismiss';
-        return displayManagerOf(params).click(String(params.selector ?? ''), tabIdOf(params), explicit ?? fallback);
+        const selector = String(params.selector ?? '');
+        const manager = displayManagerOf(params);
+        const tabId = tabIdOf(params);
+        const result = await manager.click(selector, tabId, explicit ?? fallback);
+        return withVisionFallback(
+          this.vlmAnalyzer,
+          manager,
+          tabId,
+          result,
+          { action: '点击', selector },
+          (candidate) => manager.click(candidate, tabId, explicit ?? fallback),
+        );
       },
     });
     this.capabilities.set('browser.describe', {
@@ -1506,19 +1518,85 @@ export class CapabilityHub {
       handler: async ({ params }) =>
         displayManagerOf(params).evaluate(String(params.expression ?? ''), tabIdOf(params)),
     });
+    this.capabilities.set('browser.findInPage', {
+      permission: 'browser',
+      // Native webContents.findInPage — highlights and scrolls to matches like
+      // the browser's own Ctrl+F, without touching the page's JS or CDP.
+      handler: async ({ params }) => {
+        const text = String(params.text ?? '');
+        if (!text) return { ok: true, matches: 0, activeMatchOrdinal: 0 };
+        const manager = displayManagerOf(params);
+        const requestId = manager.findInPage(
+          text,
+          { forward: params.forward !== false, findNext: params.findNext === true },
+          tabIdOf(params),
+        );
+        return { ok: true, requestId };
+      },
+    });
+    this.capabilities.set('browser.stopFindInPage', {
+      permission: 'browser',
+      handler: async ({ params }) => {
+        const action =
+          params.action === 'keepSelection' || params.action === 'activateSelection'
+            ? params.action
+            : 'clearSelection';
+        displayManagerOf(params).stopFindInPage(action, tabIdOf(params));
+        return { ok: true };
+      },
+    });
     this.capabilities.set('browser.fill', {
       permission: 'browser',
-      handler: async ({ params }) =>
-        displayManagerOf(params).fill(String(params.selector ?? ''), String(params.value ?? ''), tabIdOf(params)),
+      handler: async ({ params }) => {
+        const selector = String(params.selector ?? '');
+        const value = String(params.value ?? '');
+        const manager = displayManagerOf(params);
+        const tabId = tabIdOf(params);
+        const result = await manager.fill(selector, value, tabId);
+        return withVisionFallback(
+          this.vlmAnalyzer,
+          manager,
+          tabId,
+          result,
+          { action: '填写', selector, value },
+          (candidate) => manager.fill(candidate, value, tabId),
+        );
+      },
     });
     this.capabilities.set('browser.hover', {
       permission: 'browser',
-      handler: async ({ params }) => displayManagerOf(params).hover(String(params.selector ?? ''), tabIdOf(params)),
+      handler: async ({ params }) => {
+        const selector = String(params.selector ?? '');
+        const manager = displayManagerOf(params);
+        const tabId = tabIdOf(params);
+        const result = await manager.hover(selector, tabId);
+        return withVisionFallback(
+          this.vlmAnalyzer,
+          manager,
+          tabId,
+          result,
+          { action: '悬停', selector },
+          (candidate) => manager.hover(candidate, tabId),
+        );
+      },
     });
     this.capabilities.set('browser.select', {
       permission: 'browser',
-      handler: async ({ params }) =>
-        displayManagerOf(params).selectOption(String(params.selector ?? ''), String(params.value ?? ''), tabIdOf(params)),
+      handler: async ({ params }) => {
+        const selector = String(params.selector ?? '');
+        const value = String(params.value ?? '');
+        const manager = displayManagerOf(params);
+        const tabId = tabIdOf(params);
+        const result = await manager.selectOption(selector, value, tabId);
+        return withVisionFallback(
+          this.vlmAnalyzer,
+          manager,
+          tabId,
+          result,
+          { action: '选择', selector, value },
+          (candidate) => manager.selectOption(candidate, value, tabId),
+        );
+      },
     });
     this.capabilities.set('browser.scroll', {
       permission: 'browser',
