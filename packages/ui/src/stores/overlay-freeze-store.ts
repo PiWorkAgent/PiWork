@@ -45,6 +45,8 @@ export const useFreezeStore = create<FreezeState>((set) => ({
  * that asked for it has already closed (or been replaced).
  */
 let generation = 0;
+/** Which overlay last froze the panes; only that owner may clear the freeze. */
+let activeOwner: symbol | null = null;
 
 function decode(dataUrl: string): Promise<void> {
   if (typeof Image === 'undefined') return Promise.resolve();
@@ -78,7 +80,7 @@ async function snapshot(slotId: string): Promise<FreezeLayer[]> {
  * Resolves once the images are decoded: the caller opens the menu only then,
  * so the panes already show their frozen frames when the popup appears.
  */
-export async function freezeSlots(slotIds: string[]): Promise<void> {
+export async function freezeSlots(slotIds: string[], owner?: symbol): Promise<void> {
   const unique = [...new Set(slotIds)];
   if (unique.length === 0) return;
   const current = ++generation;
@@ -97,11 +99,17 @@ export async function freezeSlots(slotIds: string[]): Promise<void> {
   unique.forEach((slotId, index) => {
     slots[slotId] = layersBySlot[index];
   });
+  activeOwner = owner ?? Symbol('freeze');
   useFreezeStore.setState({ slots });
 }
 
-/** Drop every frozen frame and let the LiveSlots show their real views again. */
-export function clearFreeze(): void {
+/** Drop this owner's frozen frames only (a stale close must not thaw a newer menu). */
+export function clearFreeze(owner?: symbol): void {
+  // One frozen frame set is shared by every overlay. When menu A closes after
+  // menu B has already frozen the pane, A's cleanup must not clear B's frames
+  // (that would re-show the native pane above B and swallow B's menu).
+  if (owner !== undefined && activeOwner !== null && activeOwner !== owner) return;
   generation++;
+  activeOwner = null;
   useFreezeStore.setState({ slots: {} });
 }

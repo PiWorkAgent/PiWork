@@ -66,12 +66,15 @@ export function useFrozenOverlay<T>(): FrozenOverlay<T> {
   // Bumped on every show/hide so a snapshot that resolves after the layer
   // closed (or was replaced) is dropped instead of revealing a dead layer.
   const seq = useRef(0);
+  // Identity for this overlay so its close cannot clear another overlay's freeze.
+  const ownerRef = useRef<symbol | null>(null);
+  if (ownerRef.current === null) ownerRef.current = Symbol('frozen-overlay');
 
   // Never leave a pane frozen if the owner unmounts while its layer is open.
   useEffect(
     () => () => {
       seq.current++;
-      clearFreeze();
+      if (ownerRef.current) clearFreeze(ownerRef.current);
     },
     [],
   );
@@ -98,7 +101,7 @@ export function useFrozenOverlay<T>(): FrozenOverlay<T> {
         ? slotsUnderOverlay(boxOf(rect), visible)
         : visible.map((slot) => slot.slotId);
       void (async () => {
-        if (slots.length > 0) await freezeSlots(slots);
+        if (slots.length > 0) await freezeSlots(slots, ownerRef.current ?? undefined);
         if (cancelled || seq.current !== mine) return;
         setState((current) =>
           current.payload === null ? current : { ...current, revealed: true },
@@ -114,14 +117,15 @@ export function useFrozenOverlay<T>(): FrozenOverlay<T> {
 
   const show = useCallback((payload: T) => {
     seq.current++;
-    // Drop frames frozen by whatever layer was open before.
-    clearFreeze();
+    // Drop frames frozen by whatever layer was open before (but never another
+    // still-open overlay's freeze).
+    if (ownerRef.current) clearFreeze(ownerRef.current);
     setState({ payload, revealed: false });
   }, []);
 
   const hide = useCallback(() => {
     seq.current++;
-    clearFreeze();
+    if (ownerRef.current) clearFreeze(ownerRef.current);
     setState({ payload: null, revealed: false });
   }, []);
 
