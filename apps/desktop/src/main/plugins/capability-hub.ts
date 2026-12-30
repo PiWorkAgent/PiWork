@@ -743,6 +743,7 @@ export class CapabilityHub {
           throw new Error(`plugin "${pluginId}" does not contribute panel "${panelId}"`);
         }
         const focus = params.focus === true;
+        const split = params.split === true;
         // `params` ride the open (the viewer pane's `{ file }`) and merge into
         // the tab's restore token.
         const openParams =
@@ -762,6 +763,7 @@ export class CapabilityHub {
           focus,
           params: openParams,
           identity,
+          ...(split ? { split: true } : {}),
         });
         return { ok: true, panelId, focus };
       },
@@ -857,7 +859,8 @@ export class CapabilityHub {
           throw new Error(`panel.focusTab: "${tabId}" does not belong to plugin "${pluginId}"`);
         }
         const focus = params.focus !== false;
-        this.emitEvent({ type: 'tab-focus', pluginId, tabId, focus });
+        const split = params.split === true;
+        this.emitEvent({ type: 'tab-focus', pluginId, tabId, focus, ...(split ? { split: true } : {}) });
         return { ok: true, tabId };
       },
     });

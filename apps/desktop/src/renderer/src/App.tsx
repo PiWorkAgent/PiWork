@@ -84,6 +84,34 @@ const HOST_PANELS: PanelEntry[] = [
   ...HOST_LEFT_PANELS,
 ];
 
+/**
+ * A plugin asked to surface a tab "split right": move that tab into a second
+ * column of the right region so it stays visible beside the panel the user
+ * came from (e.g. watching a shortcut run while the memory center is open).
+ * Already split → leave the layout alone; focusing the tab is enough.
+ */
+function splitRightTab(tabKey: string): void {
+  const store = usePanelStore.getState();
+  const entry = store.panels.find((p) => p.id === panelIdOfTab(tabKey));
+  if (!entry || entry.region !== 'right') return;
+  if (!store.openPanelIds.right.includes(tabKey)) return;
+  const groups = store.splitGroups.right ?? [];
+  if (groups.length < 2) {
+    store.splitTab('right', tabKey);
+    return;
+  }
+  // Already split: a freshly opened tab lands in the focused group (often
+  // the left column holding the memory center). Move it into the rightmost
+  // column so it sits beside that panel, visible while it runs.
+  const target = groups[groups.length - 1];
+  const sourceIdx = groups.findIndex((g) => g.tabs.includes(tabKey));
+  if (sourceIdx === -1) return;
+  if (groups[sourceIdx].id !== target.id) {
+    store.moveTabBetweenGroups('right', tabKey, target.id);
+  }
+  usePanelStore.getState().setFocused('right', tabKey);
+}
+
 function AppContent() {
   useTheme();
   const sdk = useSDK();
@@ -260,6 +288,10 @@ function AppContent() {
           if (event.focus !== false) {
             if (region === 'right') useUIStore.getState().setRightPanelOpen(true);
             else if (region === 'left') useUIStore.getState().setSidebarOpen(true);
+            if (event.split && region === 'right') {
+              const openedKey = usePanelStore.getState().focusedId.right;
+              if (openedKey) splitRightTab(openedKey);
+            }
           }
         }
       } else if (event.type === 'file-open') {
@@ -309,6 +341,7 @@ function AppContent() {
         // the tool only wanted the column surfaced — never move the user's
         // active tab out from under them.
         if (panel && event.focus) {
+          if (event.split && panel.region === 'right') splitRightTab(event.tabId);
           usePanelStore.getState().setFocused(panel.region, event.tabId);
           if (panel.region === 'right') useUIStore.getState().setRightPanelOpen(true);
           else if (panel.region === 'left') useUIStore.getState().setSidebarOpen(true);

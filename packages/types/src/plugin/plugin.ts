@@ -164,7 +164,9 @@ export type PluginEvent =
    *  duplicate being created — including after a restart, when transient
    *  handles in params may have changed.
    *  `instanceId` is present when the host should mount a NEW instance of a
-   *  multi-instance panel (the host tab key is derived from it). */
+   *  multi-instance panel (the host tab key is derived from it).
+   *  `split` asks the host to move the opened tab into a second column on the
+   *  right (a split beside the panel the user is looking at). */
   | {
       type: 'panel-open';
       pluginId: string;
@@ -173,6 +175,7 @@ export type PluginEvent =
       params?: Record<string, unknown>;
       identity?: string;
       instanceId?: string;
+      split?: boolean;
     }
   /** A plugin asked the host to open a workspace file (`workspace.file.open`).
    *  The renderer routes it like a file-tree click. */
@@ -195,8 +198,10 @@ export type PluginEvent =
       replaceParams?: boolean;
       identity?: string | null;
     }
-  /** Surface an already-open host tab (no new tab, no params matching). */
-  | { type: 'tab-focus'; pluginId: string; tabId: string; focus: boolean }
+  /** Surface an already-open host tab (no new tab, no params matching).
+   *  `split` moves it into a second column on the right, next to the panel
+   *  the user is looking at. */
+  | { type: 'tab-focus'; pluginId: string; tabId: string; focus: boolean; split?: boolean }
   /** A plugin changed one tab's keep-alive (dirty editor buffers pin). */
   | {
       type: 'tab-state';
