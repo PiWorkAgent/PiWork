@@ -73,7 +73,7 @@ function makeManager() {
   return manager;
 }
 
-function makeHub() {
+function makeHub(overrides = {}) {
   const manager = makeManager();
   const tabRegistry = {
     list: () => [],
@@ -81,6 +81,7 @@ function makeHub() {
     activateTab: () => {},
     closeTab: () => {},
     reorderTab: () => {},
+    ...overrides.tabRegistry,
   };
   const hub = new CapabilityHub({
     registry: {
@@ -163,4 +164,23 @@ test('an unknown tabId is not attached (nothing to attach to)', async () => {
   const { call, manager } = makeHub();
   await call('browser.upload', { selector: '#f', files: ['/tmp/a'], tabId: 'w1:gone' });
   assert.deepEqual(manager.calls.connect, []);
+});
+
+test('browser.newTab echoes the requested url while the tab is still loading', async () => {
+  // getURL() is empty (or about:blank) until the navigation commits. A caller
+  // opening a tab straight onto a URL uses the echoed URL to know the load is
+  // already under way instead of issuing a second navigation.
+  for (const live of ['', 'about:blank']) {
+    const { call } = makeHub({ tabRegistry: { newTab: () => ({ id: 'w1:t9', url: live }) } });
+    const res = await call('browser.newTab', { sessionId: 's', url: 'https://link.example/page' });
+    assert.deepEqual(res, { tabId: 'w1:t9', url: 'https://link.example/page' }, `live=${live}`);
+  }
+});
+
+test('browser.newTab keeps the live url once the tab has committed one', async () => {
+  const { call } = makeHub({
+    tabRegistry: { newTab: () => ({ id: 'w1:t9', url: 'https://redirected.example/final' }) },
+  });
+  const res = await call('browser.newTab', { sessionId: 's', url: 'https://link.example/page' });
+  assert.equal(res.url, 'https://redirected.example/final');
 });

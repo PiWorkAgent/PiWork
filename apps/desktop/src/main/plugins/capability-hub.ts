@@ -1633,11 +1633,16 @@ export class CapabilityHub {
     this.capabilities.set('browser.newTab', {
       permission: 'browser',
       handler: async ({ params }) => {
+        const requested = params.url ? String(params.url) : undefined;
         const t = targetOf(params).tabRegistry.newTab(String(params.sessionId ?? 'default'), {
-          url: params.url ? String(params.url) : undefined,
+          url: requested,
           activate: params.activate !== false,
         });
-        return { tabId: t.id, url: t.url };
+        // getURL() stays empty (or about:blank) until the load commits. Echo
+        // the requested URL so the caller can tell a tab that is already
+        // loading it apart from one that needs a follow-up navigation.
+        const loading = !t.url || /^about:blank/i.test(t.url);
+        return { tabId: t.id, url: loading && requested ? requested : t.url };
       },
     });
     this.capabilities.set('browser.reorderTab', {
