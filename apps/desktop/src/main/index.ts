@@ -49,7 +49,8 @@ import { VoiceModelManager } from '@main/voice/builtin/model-manager';
 import { voiceInference } from '@main/voice/builtin/inference-client';
 import { buildToolCatalog } from '@main/tools/catalog';
 import { installToolContractGate } from '@main/tools/contracts';
-import { resolveWebToolsConfig } from '@main/web-tools/config';
+import { resolveWebToolsDeploymentConfig } from '@main/web-tools/config';
+import { resolveTokenHubProviderCredential } from '@main/web-tools/credentials';
 import { WebToolsProvider } from '@main/web-tools/provider';
 import { windows } from '@main/windows';
 import { WindowStateStore } from '@main/window-state';
@@ -385,13 +386,19 @@ if (!gotLock) {
     // mid-stream would let a steer build a second writer on the same
     // transcript.
     // Built-in web tools (web_search / web_fetch): TokenHub Search/Fetch API.
-    // Credentials come from the environment (TOKENHUB_API_KEY; the base URL is
-    // overridable via TOKENHUB_WEB_BASE_URL). Without a key the provider is
-    // absent and createHostAgentTools registers neither tool, so no schema or
-    // prompt guidance for an uncallable tool ever reaches the model. A
-    // different provider is a config change (base URL) or a new WebToolsProvider
-    // passed here — the tool layer only calls search()/fetchPage().
-    const webToolsConfig = resolveWebToolsConfig();
+    // Credentials come from TOKENHUB_API_KEY, or — when that is unset — from
+    // the TokenHub model provider already configured in models.json (the same
+    // key the user enables the plugins on). TOKENHUB_WEB_BASE_URL overrides
+    // the base URL; otherwise the provider's base URL (minus /v1) or the
+    // documented default is used. Without any key the provider is absent and
+    // createHostAgentTools registers neither tool, so no schema or prompt
+    // guidance for an uncallable tool ever reaches the model. A different
+    // provider is a config change (base URL) or a new WebToolsProvider passed
+    // here — the tool layer only calls search()/fetchPage().
+    const webToolsConfig = await resolveWebToolsDeploymentConfig({
+      env: process.env,
+      resolveProviderCredential: () => resolveTokenHubProviderCredential(sharedModelRegistry),
+    });
     const webTools = webToolsConfig ? new WebToolsProvider({ config: webToolsConfig }) : undefined;
 
     let toolCatalog: ToolCatalogEntry[] = [];

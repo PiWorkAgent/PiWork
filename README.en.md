@@ -135,12 +135,12 @@ PI_DEV_PLUGINS=/path/to/PiWork-Plugin-Browser pnpm dev:desktop:plugins
 
 ### Web search and fetch (optional)
 
-The desktop app ships two on-demand tools, `web_search` and `web_fetch`, backed by [Tencent Cloud TokenHub Web Search & Fetch](https://cloud.tencent.com/document/product/1823/142261) (which proxies DeepSeek's original Search / Fetch APIs). Enable them with environment variables:
+The desktop app ships two on-demand tools, `web_search` and `web_fetch`, backed by [Tencent Cloud TokenHub Web Search & Fetch](https://cloud.tencent.com/document/product/1823/142261) (which proxies DeepSeek's original Search / Fetch APIs). Environment variables take precedence; when they are unset, the key of the TokenHub model provider configured in Settings → Models is reused:
 
 | Variable | Description |
 | --- | --- |
-| `TOKENHUB_API_KEY` | Required. A TokenHub API key with the Web Search and Web Fetch plugins enabled (Guangzhou region); without it neither tool is registered |
-| `TOKENHUB_WEB_BASE_URL` | Optional. API base URL, default `https://tokenhub.tencentmaas.com`; set it to the official mirror `https://tokenhub.tencentmaas.cn` or a compatible gateway |
+| `TOKENHUB_API_KEY` | Optional. A TokenHub API key with the Web Search and Web Fetch plugins enabled (Guangzhou region); when unset the configured TokenHub model provider key is used; without either neither tool is registered |
+| `TOKENHUB_WEB_BASE_URL` | Optional. API base URL; defaults to the TokenHub provider's baseUrl without `/v1`, else `https://tokenhub.tencentmaas.com`. Set it to the official mirror `https://tokenhub.tencentmaas.cn` or a compatible gateway |
 
 The app reads the login shell's environment at startup, so exporting the variables in `~/.zshrc` / `~/.bashrc` and restarting is enough. Both tools are read-only and deferred (the model discovers them through `tool_search`); without credentials their schema and prompt guidance are left out of model requests. They can be switched off individually under Settings → Tools. Search results and page bodies are marked as untrusted external data.
 

@@ -6,13 +6,17 @@
  * DeepSeek's original Search/Fetch API. Everything a deployment may want to
  * swap lives here, so replacing the provider is a configuration change:
  *
- *   TOKENHUB_API_KEY       Bearer key for the Search/Fetch plugins (required).
+ *   TOKENHUB_API_KEY       Bearer key for the Search/Fetch plugins. Overrides
+ *                          the TokenHub model provider's key.
  *   TOKENHUB_WEB_BASE_URL  API base, default https://tokenhub.tencentmaas.com
  *                          (point it at the .cn mirror or a compatible gateway).
  *
- * The key stays in main: it is only ever written to the Authorization header.
- * Without it `resolveWebToolsConfig` returns null and the host does not
- * register the tools at all — the model never sees a schema it cannot call.
+ * With no env key, `resolveWebToolsDeploymentConfig` falls back to the key of
+ * the TokenHub model provider the user already configured (the same key can
+ * enable the Search/Fetch plugins in the TokenHub console). The key stays in
+ * main: it is only ever written to the Authorization header. Without either
+ * source the host does not register the tools at all — the model never sees a
+ * schema it cannot call.
  *
  * The tunables below are deployment configuration; none of them is a tool
  * parameter the model can set.
@@ -115,33 +119,89 @@ export function createWebToolsConfig(input: WebToolsConfigInput): WebToolsConfig
   };
 }
 
-/**
- * Read the deployment configuration from the environment. Returns null when
- * no usable key is present, which means the tools are not offered at all.
- */
-export function resolveWebToolsConfig(env: NodeJS.ProcessEnv = process.env): WebToolsConfig | null {
+function readEnvKey(env: NodeJS.ProcessEnv): string | null {
   const apiKey = (env.TOKENHUB_API_KEY ?? '').trim();
   // A header value cannot carry CR/LF; refuse a mangled key instead of
   // letting fetch fail every call with an opaque error.
   if (!apiKey || /[\r\n]/.test(apiKey)) {
-    if (apiKey) console.warn('[web-tools] TOKENHUB_API_KEY contains invalid characters; web tools disabled');
+    if (apiKey) console.warn('[web-tools] TOKENHUB_API_KEY contains invalid characters; ignored');
     return null;
   }
+  return apiKey;
+}
 
+function readEnvBaseUrl(env: NodeJS.ProcessEnv): string | undefined {
   const configuredBase = (env.TOKENHUB_WEB_BASE_URL ?? '').trim();
-  let baseUrl: string | undefined;
-  if (configuredBase) {
-    const normalized = normalizeWebBaseUrl(configuredBase);
-    if (normalized) {
-      baseUrl = normalized;
-    } else {
-      console.warn(
-        `[web-tools] TOKENHUB_WEB_BASE_URL is not a plain http(s) URL; using ${DEFAULT_WEB_BASE_URL}`,
-      );
-    }
-  }
+  if (!configuredBase) return undefined;
+  const normalized = normalizeWebBaseUrl(configuredBase);
+  if (normalized) return normalized;
+  console.warn(
+    `[web-tools] TOKENHUB_WEB_BASE_URL is not a plain http(s) URL; using ${DEFAULT_WEB_BASE_URL}`,
+  );
+  return undefined;
+}
 
-  return createWebToolsConfig({ apiKey, baseUrl });
+/**
+ * A model provider base URL is OpenAI-compatible (`.../v1`), while the web
+ * tool endpoints carry their own `/v1/tools/*` path. Strip the version suffix
+ * so the same configured provider can supply the API root.
+ */
+export function webBaseUrlFromProviderBaseUrl(raw: string | undefined): string | null {
+  const normalized = normalizeWebBaseUrl(raw);
+  if (!normalized) return null;
+  return normalizeWebBaseUrl(normalized.replace(/\/v1$/i, ''));
+}
+
+/**
+ * Read the deployment configuration from the environment. Returns null when
+ * no usable key is present.
+ */
+export function resolveWebToolsConfig(env: NodeJS.ProcessEnv = process.env): WebToolsConfig | null {
+  const apiKey = readEnvKey(env);
+  if (!apiKey) return null;
+  return createWebToolsConfig({ apiKey, baseUrl: readEnvBaseUrl(env) });
+}
+
+export interface ProviderWebCredentialSource {
+  provider: string;
+  apiKey: string;
+  baseUrl?: string;
+}
+
+/**
+ * Deployment config with the full credential resolution order:
+ *
+ *   1. `TOKENHUB_API_KEY` from the environment;
+ *   2. otherwise the TokenHub model provider already configured in
+ *      `models.json` (the key the user enabled the plugins on).
+ *
+ * `TOKENHUB_WEB_BASE_URL` always wins for the base URL; with a provider key
+ * the provider's base URL (minus `/v1`) is the fallback before the default.
+ * Returns null when neither source has a usable key, so the tools stay
+ * unregistered.
+ */
+export async function resolveWebToolsDeploymentConfig(options: {
+  env?: NodeJS.ProcessEnv;
+  resolveProviderCredential?: () => Promise<ProviderWebCredentialSource | null>;
+}): Promise<WebToolsConfig | null> {
+  const env = options.env ?? process.env;
+  const baseUrl = readEnvBaseUrl(env);
+  const envKey = readEnvKey(env);
+  if (envKey) return createWebToolsConfig({ apiKey: envKey, baseUrl });
+
+  if (!options.resolveProviderCredential) return null;
+  let credential: ProviderWebCredentialSource | null = null;
+  try {
+    credential = await options.resolveProviderCredential();
+  } catch {
+    credential = null;
+  }
+  const providerKey = typeof credential?.apiKey === 'string' ? credential.apiKey.trim() : '';
+  if (!providerKey || /[\r\n]/.test(providerKey)) return null;
+  return createWebToolsConfig({
+    apiKey: providerKey,
+    baseUrl: baseUrl ?? webBaseUrlFromProviderBaseUrl(credential?.baseUrl) ?? undefined,
+  });
 }
 
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {

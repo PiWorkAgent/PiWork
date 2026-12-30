@@ -10,7 +10,10 @@ import {
   DEFAULT_WEB_BASE_URL,
   createWebToolsConfig,
   resolveWebToolsConfig,
+  resolveWebToolsDeploymentConfig,
+  webBaseUrlFromProviderBaseUrl,
 } from '../src/main/web-tools/config.ts';
+import { resolveTokenHubProviderCredential } from '../src/main/web-tools/credentials.ts';
 import { WebToolsError, WebToolsProvider } from '../src/main/web-tools/provider.ts';
 
 const KEY = 'sk-test-secret-key';
@@ -469,4 +472,131 @@ test('real fetch path: posts JSON, rejects redirects and honours the timeout (lo
   assert.ok(timedOut instanceof WebToolsError);
   assert.equal(timedOut.kind, 'timeout');
   assert.equal(timedOut.retryable, true);
+});
+
+
+test('a provider base URL with /v1 maps to the API root for the web tools', () => {
+  assert.equal(
+    webBaseUrlFromProviderBaseUrl('https://tokenhub.tencentmaas.com/v1'),
+    'https://tokenhub.tencentmaas.com',
+  );
+  assert.equal(
+    webBaseUrlFromProviderBaseUrl('https://tokenhub.tencentmaas.com/v1/'),
+    'https://tokenhub.tencentmaas.com',
+  );
+  assert.equal(
+    webBaseUrlFromProviderBaseUrl('https://gateway.example.com/api/v1'),
+    'https://gateway.example.com/api',
+  );
+  assert.equal(webBaseUrlFromProviderBaseUrl('https://gateway.example.com'), 'https://gateway.example.com');
+  assert.equal(webBaseUrlFromProviderBaseUrl('ftp://bad'), null);
+});
+
+test('the configured TokenHub model provider supplies the key when the env var is unset', async () => {
+  const models = [
+    { provider: 'OpenAI', baseUrl: 'https://api.openai.com/v1' },
+    { provider: 'TokenHub', baseUrl: 'https://tokenhub.tencentmaas.com/v1' },
+    { provider: 'tokenhub-proxy', baseUrl: 'https://tokenhub.tencentmaas.cn/v1' },
+  ];
+  const keys = {
+    OpenAI: 'sk-openai',
+    TokenHub: 'sk-tokenhub-provider-key',
+    'tokenhub-proxy': 'sk-proxy',
+  };
+  const source = {
+    getAll: () => models,
+    getApiKeyForProvider: async (provider) => keys[provider],
+  };
+  const credential = await resolveTokenHubProviderCredential(source);
+  assert.deepEqual(credential, {
+    provider: 'TokenHub',
+    apiKey: 'sk-tokenhub-provider-key',
+    baseUrl: 'https://tokenhub.tencentmaas.com/v1',
+  });
+
+  // The provider preference is deterministic: exact TokenHub name first.
+  const byHostOnly = await resolveTokenHubProviderCredential({
+    getAll: () => [
+      { provider: 'custom-gateway', baseUrl: 'https://tokenhub.tencentmaas.cn/v1' },
+      { provider: 'OpenAI', baseUrl: 'https://api.openai.com/v1' },
+    ],
+    getApiKeyForProvider: async (provider) => (provider === 'custom-gateway' ? 'sk-host' : 'sk-other'),
+  });
+  assert.equal(byHostOnly.provider, 'custom-gateway');
+  assert.equal(byHostOnly.apiKey, 'sk-host');
+
+  // A non-TokenHub provider is never borrowed from.
+  assert.equal(
+    await resolveTokenHubProviderCredential({
+      getAll: () => [{ provider: 'OpenAI', baseUrl: 'https://api.openai.com/v1' }],
+      getApiKeyForProvider: async () => 'sk-openai',
+    }),
+    null,
+  );
+
+  // A malformed key is skipped instead of producing broken headers.
+  assert.equal(
+    await resolveTokenHubProviderCredential({
+      getAll: () => [{ provider: 'TokenHub', baseUrl: 'https://tokenhub.tencentmaas.com/v1' }],
+      getApiKeyForProvider: async () => 'key\nX-Evil: 1',
+    }),
+    null,
+  );
+});
+
+test('deployment config prefers the env key and falls back to the TokenHub provider', async () => {
+  const credential = () =>
+    Promise.resolve({
+      provider: 'TokenHub',
+      apiKey: 'sk-provider',
+      baseUrl: 'https://tokenhub.tencentmaas.com/v1',
+    });
+
+  // Env key wins over the provider; the provider resolver is not consulted.
+  let consulted = false;
+  const envWins = await resolveWebToolsDeploymentConfig({
+    env: { TOKENHUB_API_KEY: 'sk-env' },
+    resolveProviderCredential: async () => {
+      consulted = true;
+      return credential();
+    },
+  });
+  assert.equal(envWins.apiKey, 'sk-env');
+  assert.equal(envWins.baseUrl, DEFAULT_WEB_BASE_URL);
+  assert.equal(consulted, false);
+
+  // Provider key + provider-derived base URL (the /v1 suffix is stripped).
+  const fromProvider = await resolveWebToolsDeploymentConfig({
+    env: {},
+    resolveProviderCredential: credential,
+  });
+  assert.equal(fromProvider.apiKey, 'sk-provider');
+  assert.equal(fromProvider.baseUrl, 'https://tokenhub.tencentmaas.com');
+
+  // An explicit base URL override still wins with a provider key.
+  const withBase = await resolveWebToolsDeploymentConfig({
+    env: { TOKENHUB_WEB_BASE_URL: 'https://tokenhub.tencentmaas.cn' },
+    resolveProviderCredential: credential,
+  });
+  assert.equal(withBase.baseUrl, 'https://tokenhub.tencentmaas.cn');
+  assert.equal(withBase.apiKey, 'sk-provider');
+
+  // No source at all -> tools stay unregistered.
+  assert.equal(await resolveWebToolsDeploymentConfig({ env: {} }), null);
+  assert.equal(
+    await resolveWebToolsDeploymentConfig({
+      env: {},
+      resolveProviderCredential: async () => {
+        throw new Error('registry unavailable');
+      },
+    }),
+    null,
+  );
+  assert.equal(
+    await resolveWebToolsDeploymentConfig({
+      env: {},
+      resolveProviderCredential: async () => ({ provider: 'TokenHub', apiKey: 'bad\nkey' }),
+    }),
+    null,
+  );
 });
