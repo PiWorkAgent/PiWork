@@ -693,6 +693,10 @@ export class BrowserManager {
   hideTab(tabId: string | undefined): void {
     const t = this.tab(tabId);
     if (!t) return;
+    if (t.refreshCompositorTimer) {
+      clearTimeout(t.refreshCompositorTimer);
+      t.refreshCompositorTimer = null;
+    }
     try {
       t.view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
       t.lastBounds = null;
@@ -1102,17 +1106,21 @@ export class BrowserManager {
    * many of these).
    */
   private refreshCompositor(t: BrowserTab): void {
-    if (!t.lastBounds) return;
-    const { x, y, width, height } = t.lastBounds;
-    if (width <= 0 || height <= 0) return;
+    if (!t.lastBounds || t.lastBounds.width <= 0 || t.lastBounds.height <= 0) return;
     if (t.refreshCompositorTimer) clearTimeout(t.refreshCompositorTimer);
     t.refreshCompositorTimer = setTimeout(() => {
       t.refreshCompositorTimer = null;
+      // Re-read the bounds at fire time: the tab may have been hidden while
+      // the timer was pending (a menu froze its pane, the panel switched
+      // away). Re-applying the pre-hide rect would pop a hidden engine view
+      // back on top of the DOM — above the frozen pane and its menu.
+      const bounds = t.lastBounds;
+      if (!bounds || bounds.width <= 0 || bounds.height <= 0) return;
       try {
         // Nudge bounds by 1px then restore — forces the compositor to
         // re-evaluate and redraw the embedded view's surface.
-        t.view.setBounds({ x, y, width: width + 1, height });
-        t.view.setBounds({ x, y, width, height });
+        t.view.setBounds({ ...bounds, width: bounds.width + 1 });
+        t.view.setBounds(bounds);
       } catch {
         // ignore
       }
