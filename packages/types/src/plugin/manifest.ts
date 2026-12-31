@@ -33,6 +33,8 @@ export interface PanelContribution {
   /** Unique within the plugin; also the `panelId` in the panel↔backend protocol. */
   id: string;
   title?: string;
+  /** Hover tooltip shown on the host tab (defaults to the tab title). */
+  description?: string;
   /**
    * Panel icon. Two forms, told apart by the leading `./` or `/`:
    *   "./assets/main.svg"  → a file in the plugin, served from its own origin

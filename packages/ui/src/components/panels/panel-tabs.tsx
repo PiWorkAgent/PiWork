@@ -761,12 +761,20 @@ function TabPill({
   dimmed: boolean;
 }) {
   const { t } = useI18n();
+  // Tooltip: a plugin may describe the panel; content tabs (browser pages,
+  // opened files) also keep their own dynamic title so the description adds
+  // context instead of replacing the only useful identifier.
+  const tooltip = panel.description
+    ? title === panel.title
+      ? panel.description
+      : `${title} — ${panel.description}`
+    : title;
   return (
     <div
       role="tab"
       aria-selected={active}
       tabIndex={0}
-      title={title}
+      title={tooltip}
       data-panel-tab={tabKey}
       data-group-tab={groupId}
       data-state={active ? 'active' : 'inactive'}

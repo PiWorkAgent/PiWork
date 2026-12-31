@@ -19,6 +19,8 @@ export type PluginRuntimeState =
 export interface PluginPanelInfo {
   id: string;
   title: string;
+  /** Hover tooltip for the host tab (falls back to the tab title). */
+  description?: string;
   /** Path to the panel's HTML page, relative to the plugin root. */
   entry: string;
   icon?: string;

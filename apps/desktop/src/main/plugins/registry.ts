@@ -596,6 +596,7 @@ export class PluginRegistry {
       panels: (plugin.manifest.contributes?.panels ?? []).map((p) => ({
         id: p.id,
         title: p.title ?? p.id,
+        description: p.description,
         entry: p.entry,
         // A vocabulary name only survives when the panel did not name a file;
         // otherwise the renderer would draw the name over the file icon.

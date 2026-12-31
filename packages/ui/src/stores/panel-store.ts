@@ -78,6 +78,8 @@ export interface PanelEntry {
   /** 'host:plugins' | 'host:sessions' | 'plugin:<pluginId>:<panelId>' */
   id: string;
   title: string;
+  /** Hover tooltip for the host tab (falls back to the tab title). */
+  description?: string;
   /** Icon key resolved by the rail (see panel-icons.tsx). */
   icon: string;
   /** Plugin-provided icon (pi-plugin:// URL) — takes precedence over `icon`. */
@@ -719,6 +721,7 @@ export const usePanelStore = create<PanelStoreState>()(
                 return {
                   id: pluginPanelId(plugin.id, panel.id),
                   title: panel.title,
+                  description: panel.description,
                   icon: panel.icon ?? 'puzzle',
                   iconUrl: panel.iconUrl,
                   source: plugin.id,

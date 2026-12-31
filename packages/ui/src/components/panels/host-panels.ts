@@ -13,6 +13,7 @@ export const HOST_LEFT_PANELS: PanelEntry[] = [
   {
     id: 'host:sessions',
     title: '会话',
+    description: '按工作区列出的历史会话，点开继续之前的对话',
     icon: 'sessions',
     source: 'host',
     keepAlive: 'always',
@@ -22,6 +23,7 @@ export const HOST_LEFT_PANELS: PanelEntry[] = [
   {
     id: 'host:files',
     title: '文件',
+    description: '工作区文件树，点击文件预览或编辑',
     icon: 'files',
     source: 'host',
     keepAlive: 'always',

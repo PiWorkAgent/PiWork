@@ -70,8 +70,8 @@ const queryClient = new QueryClient({
  * host fallback panel.
  */
 const HOST_PANELS: PanelEntry[] = [
-  { id: 'host:devtools', title: '开发者工具', icon: 'activity', source: 'host', keepAlive: 'always', region: 'right', order: 30 },
-  { id: 'host:plugins', title: '插件中心', icon: 'puzzle', source: 'host', keepAlive: 'never', region: 'right' },
+  { id: 'host:devtools', title: '开发者工具', description: '插件运行状态、日志与面板事件', icon: 'activity', source: 'host', keepAlive: 'always', region: 'right', order: 30 },
+  { id: 'host:plugins', title: '插件中心', description: '管理已安装插件、浏览插件市场与安装', icon: 'puzzle', source: 'host', keepAlive: 'never', region: 'right' },
   // 改动 is not here: the review surface is a plugin panel (com.pi.changes).
   // Chat cards and other plugins (`changes.show`) open it through
   // `openChangesPanel`, which explains itself when the plugin is disabled.
